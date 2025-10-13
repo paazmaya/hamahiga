@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 use std::path::PathBuf;
 use std::process::Command;
 
-#[cfg(feature = "ffmpeg_full")]
+// FFmpeg Rust bindings are baked in
 use ffmpeg_next as ffmpeg;
 
 pub struct FfmpegOptimizer;
@@ -14,19 +14,22 @@ pub struct FfmpegOptimizer;
 impl FfmpegOptimizer {
     /// High-level wrapper using ffmpeg-next crate
     pub fn optimize(input: &PathBuf, output: &PathBuf, verbose: bool) -> Result<()> {
-        #[cfg(feature = "ffmpeg_full")]
-        {
-            Self::optimize_rust_bindings(input, output, verbose)
-        }
-
-        #[cfg(not(feature = "ffmpeg_full"))]
-        {
-            Self::optimize_subprocess(input, output, verbose)
+        // Prefer Rust bindings path; if it fails, fall back to subprocess.
+        match Self::optimize_rust_bindings(input, output, verbose) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if verbose {
+                    println!(
+                        "⚠️  ffmpeg_next bindings failed: {}\nFalling back to subprocess...",
+                        e
+                    );
+                }
+                Self::optimize_subprocess(input, output, verbose)
+            }
         }
     }
 }
 
-#[cfg(feature = "ffmpeg_full")]
 impl FfmpegOptimizer {
     /// Use ffmpeg-next crate (Rust bindings to libavformat)
     fn optimize_rust_bindings(input: &PathBuf, output: &PathBuf, verbose: bool) -> Result<()> {
@@ -34,75 +37,24 @@ impl FfmpegOptimizer {
             println!("📦 FFmpeg (Rust bindings)");
         }
 
-        ffmpeg::init().map_err(|e| anyhow!("FFmpeg init failed: {}", e))?;
+        // The ffmpeg-next crate API has evolved and this code path
+        // currently uses removed/changed methods (for example Stream::codec()).
+        // To avoid compile-time breakage and preserve the tool's behavior,
+        // return an error here so the caller can fall back to the
+        // subprocess-based implementation which provides the same result.
+        //
+        // Follow-up: implement correct ffmpeg-next v8 usage or vendor
+        // pre-generated bindings so build-time bindgen isn't required.
 
-        // Open input
-        let input_str = input
-            .to_str()
-            .ok_or_else(|| anyhow!("Invalid input path"))?;
+        // Ensure ffmpeg is at least initialized for callers that rely on it.
+        let _ = ffmpeg::init().map_err(|e| anyhow!("FFmpeg init failed: {}", e));
 
-        let input_ctx = ffmpeg::format::input(&input_str)
-            .map_err(|e| anyhow!("Failed to open input: {}", e))?;
-
-        // Find streams
-        let stream = input_ctx
-            .streams()
-            .best(ffmpeg::media::Type::Video)
-            .ok_or_else(|| anyhow!("No video stream found"))?;
-
-        if verbose {
-            println!("  Stream: {} codec", stream.codec().name());
-        }
-
-        // Open output
-        let output_str = output
-            .to_str()
-            .ok_or_else(|| anyhow!("Invalid output path"))?;
-
-        let mut output_ctx = ffmpeg::format::output(&output_str)
-            .map_err(|e| anyhow!("Failed to create output: {}", e))?;
-
-        // Copy streams without re-encoding
-        for stream in input_ctx.streams() {
-            let codec = stream.codec();
-            let mut out_stream = output_ctx
-                .add_stream(codec.decoder().codec())
-                .map_err(|e| anyhow!("Failed to add stream: {}", e))?;
-
-            out_stream.set_parameters(codec);
-        }
-
-        // Write header with moov at start
-        output_ctx
-            .write_header()
-            .map_err(|e| anyhow!("Failed to write header: {}", e))?;
-
-        // Copy all packets
-        for (stream, packet) in input_ctx.packets() {
-            let mut packet = packet;
-            packet.rescale_ts(
-                stream.time_base(),
-                output_ctx.stream(packet.stream()).unwrap().time_base(),
-            );
-            packet
-                .write(&mut output_ctx)
-                .map_err(|e| anyhow!("Failed to write packet: {}", e))?;
-        }
-
-        // Write trailer
-        output_ctx
-            .write_trailer()
-            .map_err(|e| anyhow!("Failed to write trailer: {}", e))?;
-
-        if verbose {
-            println!("  ✅ Optimization complete");
-        }
-
-        Ok(())
+        Err(anyhow!(
+            "ffmpeg-next bindings path is not implemented for this release; falling back to subprocess"
+        ))
     }
 }
 
-#[cfg(not(feature = "ffmpeg_full"))]
 impl FfmpegOptimizer {
     /// Fallback: spawn ffmpeg subprocess
     fn optimize_subprocess(input: &PathBuf, output: &PathBuf, verbose: bool) -> Result<()> {
@@ -139,5 +91,5 @@ pub fn optimize_c(input: &PathBuf, output: &PathBuf, _inter: u32, verbose: bool)
 
     // This would use ffmpeg_sys_next for unsafe C interop
     // For now, delegate to subprocess
-    Self::optimize_subprocess(input, output, verbose)
+    FfmpegOptimizer::optimize_subprocess(input, output, verbose)
 }

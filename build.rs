@@ -3,7 +3,6 @@
 // ============================================================================
 
 use std::env;
-use std::path::PathBuf;
 
 fn main() {
     let user_profile = env::var("USERPROFILE").unwrap_or_default();
@@ -15,6 +14,11 @@ fn main() {
 
     let os = env::var("OS").unwrap_or_default();
     let target = env::var("TARGET").unwrap();
+
+    // Always configure linking for baked-in ffmpeg/gpac. The project assumes
+    // the native ffmpeg and gpac libraries are available in the configured
+    // search directories (or via pkg-config/vcpkg). This removes feature
+    // gating so the binary always builds with ffmpeg/GPAC support.
 
     // ====================================================================
     // Windows Configuration

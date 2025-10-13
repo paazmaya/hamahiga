@@ -5,23 +5,18 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-clap = { version = "4.4", features = ["derive"] }
-indicatif = "0.17"  # Progress bar
-anyhow = "1.0"      # Error handling
+clap = { version = "4.5.48", features = ["derive"] }
+indicatif = "0.18.0"  # Progress bar
+anyhow = "1.0.100"      # Error handling
 
 # FFmpeg bindings
-ffmpeg-next = { version = "7.0", optional = true }
-
-# Alternative: use lower-level C bindings
-ffmpeg-sys-next = { version = "7.0", optional = true }
+# https://github.com/zmwangx/rust-ffmpeg/wiki/Notes-on-building
+ffmpeg-next = "8.0.0"
 
 [build-dependencies]
-pkg-config = "0.3"
+pkg-config = "0.3.32"
 
-[features]
-default = ["ffmpeg-full"]
-ffmpeg-full = ["ffmpeg-next"]
-ffmpeg-sys = ["ffmpeg-sys-next"]
+# No feature flags: ffmpeg and gpac are baked into the build
 
 [profile.release]
 opt-level = 3

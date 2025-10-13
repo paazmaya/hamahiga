@@ -6,7 +6,6 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 mod ffmpeg_wrapper;
 mod gpac_wrapper;
@@ -145,7 +144,7 @@ fn optimize_file(
 
     if parser.is_optimized() {
         println!("✅ File already optimized for streaming");
-        fs::copy(input, output).with_context(|| format!("Failed to copy file"))?;
+        fs::copy(input, output).with_context(|| "Failed to copy file".to_string())?;
         return Ok(());
     }
 
@@ -169,12 +168,12 @@ fn optimize_file(
                 }
                 Err(e) if verbose => {
                     println!("⚠️  GPAC C failed: {}, trying FFmpeg", e);
-                    ffmpeg_wrapper::optimize_c(input, output, verbose)?;
+                    ffmpeg_wrapper::optimize_c(input, output, inter, verbose)?;
                 }
                 Err(e) => return Err(e),
             }
         } else {
-            ffmpeg_wrapper::optimize_c(input, output, verbose)?;
+            ffmpeg_wrapper::optimize_c(input, output, inter, verbose)?;
         }
     } else {
         // High-level Rust wrappers (safer, some overhead)
