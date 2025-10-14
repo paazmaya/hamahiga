@@ -98,6 +98,20 @@ fn analyze_file(path: &PathBuf, verbose: bool) -> Result<()> {
         return Err(anyhow!("File not found: {}", path.display()));
     }
 
+    let metadata = fs::metadata(path)?;
+    let file_size = metadata.len();
+    
+    // Check if it's likely an MP4/MOV file
+    let extension = path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    
+    if !["mp4", "m4v", "m4a", "mov", "3gp"].contains(&extension.as_str()) {
+        println!("⚠️  Warning: File extension '{}' is not a typical MP4 container format", extension);
+        println!("   Supported: .mp4, .m4v, .m4a, .mov, .3gp");
+    }
+
     let file =
         fs::File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
 
@@ -105,14 +119,17 @@ fn analyze_file(path: &PathBuf, verbose: bool) -> Result<()> {
 
     println!("=== MP4 Structure Analysis ===");
     println!("File: {}", path.display());
-    println!("Size: {} bytes", fs::metadata(path)?.len());
+    println!("Size: {} bytes ({:.2} MB)", file_size, file_size as f64 / 1_048_576.0);
     println!();
 
     parser.parse_atoms()?;
     parser.print_summary()?;
+    parser.print_detailed()?;
 
     if verbose {
-        parser.print_detailed()?;
+        println!();
+        println!("=== Verbose Details ===");
+        println!("Use 'optimize' command to fix streaming issues");
     }
 
     Ok(())
@@ -133,6 +150,10 @@ fn optimize_file(
     println!("=== MP4 Optimization ===");
     println!("Input:  {}", input.display());
     println!("Output: {}", output.display());
+    
+    // Check input file size
+    let input_size = fs::metadata(input)?.len();
+    println!("Size:   {} bytes ({:.2} MB)", input_size, input_size as f64 / 1_048_576.0);
     println!();
 
     // Analyze first
@@ -143,18 +164,30 @@ fn optimize_file(
     parser.parse_atoms()?;
 
     if parser.is_optimized() {
-        println!("✅ File already optimized for streaming");
+        println!("✅ File already optimized for streaming (moov before mdat)");
+        println!();
+        
+        if input == output {
+            println!("ℹ️  No changes needed");
+            return Ok(());
+        }
+        
+        println!("Copying file to output location...");
         fs::copy(input, output).with_context(|| "Failed to copy file".to_string())?;
+        println!("✅ File copied successfully");
         return Ok(());
     }
 
-    println!("❌ File not optimized - moov atom after mdat");
+    println!("❌ File needs optimization - moov atom is after mdat");
+    println!("   This prevents progressive streaming/download");
     println!();
 
     // ====================================================================
     // Optimization Strategy
     // ====================================================================
 
+    println!("Optimizing with {}...", if use_ffmpeg { "FFmpeg" } else { "GPAC/MP4Box (fallback to FFmpeg)" });
+    
     if use_c_bindings {
         // Direct C library bindings (unsafe but faster)
         if verbose {
@@ -166,11 +199,14 @@ fn optimize_file(
                 Ok(_) => {
                     println!("✅ GPAC C bindings: optimization complete");
                 }
-                Err(e) if verbose => {
-                    println!("⚠️  GPAC C failed: {}, trying FFmpeg", e);
+                Err(e) => {
+                    if verbose {
+                        println!("⚠️  GPAC C failed: {}, trying FFmpeg", e);
+                    } else {
+                        println!("⚠️  GPAC not available, using FFmpeg");
+                    }
                     ffmpeg_wrapper::optimize_c(input, output, inter, verbose)?;
                 }
-                Err(e) => return Err(e),
             }
         } else {
             ffmpeg_wrapper::optimize_c(input, output, inter, verbose)?;
@@ -186,20 +222,38 @@ fn optimize_file(
                 Ok(_) => {
                     println!("✅ GPAC optimization complete");
                 }
-                Err(e) if verbose => {
-                    println!("⚠️  GPAC failed: {}, trying FFmpeg", e);
+                Err(e) => {
+                    if verbose {
+                        println!("⚠️  GPAC failed: {}, trying FFmpeg", e);
+                    } else {
+                        println!("⚠️  GPAC not available, using FFmpeg");
+                    }
                     FfmpegOptimizer::optimize(input, output, verbose)?;
                 }
-                Err(e) => return Err(e),
             }
         } else {
             FfmpegOptimizer::optimize(input, output, verbose)?;
         }
     }
 
+    // Verify the optimization worked
+    let output_size = fs::metadata(output)?.len();
     println!();
-    println!("Re-analyzing optimized file...");
-    analyze_file(output, verbose)?;
+    println!("✅ Optimization complete!");
+    println!("   Output size: {} bytes ({:.2} MB)", output_size, output_size as f64 / 1_048_576.0);
+    
+    if output_size > input_size * 110 / 100 {
+        println!("   ⚠️  Warning: Output file is >10% larger than input");
+    }
+
+    println!();
+    println!("=== Verifying Optimized File ===");
+    
+    let verify_file = fs::File::open(output)
+        .with_context(|| format!("Failed to open output {}", output.display()))?;
+    let mut verify_parser = Mp4Parser::new(verify_file)?;
+    verify_parser.parse_atoms()?;
+    verify_parser.print_detailed()?;
 
     Ok(())
 }

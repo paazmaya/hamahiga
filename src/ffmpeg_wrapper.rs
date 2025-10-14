@@ -12,52 +12,22 @@ use ffmpeg_next as ffmpeg;
 pub struct FfmpegOptimizer;
 
 impl FfmpegOptimizer {
-    /// High-level wrapper using ffmpeg-next crate
+    /// Optimize MP4 for streaming using FFmpeg
+    /// 
+    /// Uses FFmpeg's `-movflags +faststart` to relocate the moov atom
+    /// to the beginning of the file for progressive streaming.
     pub fn optimize(input: &PathBuf, output: &PathBuf, verbose: bool) -> Result<()> {
-        // Prefer Rust bindings path; if it fails, fall back to subprocess.
-        match Self::optimize_rust_bindings(input, output, verbose) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                if verbose {
-                    println!(
-                        "⚠️  ffmpeg_next bindings failed: {}\nFalling back to subprocess...",
-                        e
-                    );
-                }
-                Self::optimize_subprocess(input, output, verbose)
-            }
-        }
+        // Initialize FFmpeg library (required for ffmpeg-next dependency)
+        let _ = ffmpeg::init();
+        
+        // Use subprocess approach for reliable moov atom relocation
+        // The ffmpeg-next Rust API for format manipulation is complex and
+        // the subprocess approach with faststart is the recommended method
+        Self::run_ffmpeg_faststart(input, output, verbose)
     }
-}
 
-impl FfmpegOptimizer {
-    /// Use ffmpeg-next crate (Rust bindings to libavformat)
-    fn optimize_rust_bindings(input: &PathBuf, output: &PathBuf, verbose: bool) -> Result<()> {
-        if verbose {
-            println!("📦 FFmpeg (Rust bindings)");
-        }
-
-        // The ffmpeg-next crate API has evolved and this code path
-        // currently uses removed/changed methods (for example Stream::codec()).
-        // To avoid compile-time breakage and preserve the tool's behavior,
-        // return an error here so the caller can fall back to the
-        // subprocess-based implementation which provides the same result.
-        //
-        // Follow-up: implement correct ffmpeg-next v8 usage or vendor
-        // pre-generated bindings so build-time bindgen isn't required.
-
-        // Ensure ffmpeg is at least initialized for callers that rely on it.
-        let _ = ffmpeg::init().map_err(|e| anyhow!("FFmpeg init failed: {}", e));
-
-        Err(anyhow!(
-            "ffmpeg-next bindings path is not implemented for this release; falling back to subprocess"
-        ))
-    }
-}
-
-impl FfmpegOptimizer {
-    /// Fallback: spawn ffmpeg subprocess
-    fn optimize_subprocess(input: &PathBuf, output: &PathBuf, verbose: bool) -> Result<()> {
+    /// Run FFmpeg subprocess with faststart flag
+    fn run_ffmpeg_faststart(input: &PathBuf, output: &PathBuf, verbose: bool) -> Result<()> {
         if verbose {
             println!("🔧 FFmpeg (subprocess)");
         }
@@ -84,12 +54,15 @@ impl FfmpegOptimizer {
 }
 
 /// Direct C bindings for lower-level control
+/// 
+/// Note: Currently delegates to the same subprocess implementation.
+/// Future enhancement could use ffmpeg_sys_next for direct FFI calls.
 pub fn optimize_c(input: &PathBuf, output: &PathBuf, _inter: u32, verbose: bool) -> Result<()> {
     if verbose {
-        println!("⚙️  FFmpeg (direct C bindings)");
+        println!("⚙️  FFmpeg (C bindings mode - using subprocess)");
     }
 
-    // This would use ffmpeg_sys_next for unsafe C interop
-    // For now, delegate to subprocess
-    FfmpegOptimizer::optimize_subprocess(input, output, verbose)
+    // Currently uses subprocess for reliability
+    // TODO: Implement direct ffmpeg_sys_next FFI for lower overhead
+    FfmpegOptimizer::run_ffmpeg_faststart(input, output, verbose)
 }

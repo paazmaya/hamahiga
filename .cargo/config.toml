@@ -1,0 +1,20 @@
+# Cargo build configuration for hamahiga
+# Using BtbN FFmpeg 7.1 LGPL shared variant
+
+[env]
+# Configure LLVM/Clang for bindgen (required for generating FFmpeg bindings)
+LIBCLANG_PATH = "C:\\Program Files\\LLVM\\bin"
+
+# Fix bindgen clang args for MSVC headers compatibility
+BINDGEN_EXTRA_CLANG_ARGS = "--target=x86_64-pc-windows-msvc -fms-extensions -fms-compatibility"
+
+# Point to BtbN FFmpeg 7.1 installation
+FFMPEG_DIR = "C:\\Users\\Jukka\\AppData\\Local\\Microsoft\\WinGet\\Packages\\BtbN.FFmpeg.LGPL.Shared.7.1_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-n7.1.2-5-g8f77695e65-win64-lgpl-shared-7.1"
+
+# Disable vcpkg to use our specified FFmpeg
+NO_VCPKG = "1"
+VCPKGRS_DYNAMIC = "0"
+
+[build]
+# Use multiple cores for faster builds
+jobs = 8

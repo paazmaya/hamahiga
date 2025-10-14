@@ -2,7 +2,7 @@
 name = "hamahiga"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 clap = { version = "4.5.48", features = ["derive"] }
@@ -11,12 +11,14 @@ anyhow = "1.0.100"      # Error handling
 
 # FFmpeg bindings
 # https://github.com/zmwangx/rust-ffmpeg/wiki/Notes-on-building
-ffmpeg-next = "8.0.0"
+# $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+# Using BtbN FFmpeg 7.1 LGPL shared variant installed via winget (compatible with ffmpeg-next 7.1)
+# winget install BtbN.FFmpeg.LGPL.Shared.7.1
+# Note: FFmpeg 8.0 support in ffmpeg-next has breaking API changes, using 7.1 for stability
+ffmpeg-next = "7.1.0"
 
 [build-dependencies]
 pkg-config = "0.3.32"
-
-# No feature flags: ffmpeg and gpac are baked into the build
 
 [profile.release]
 opt-level = 3

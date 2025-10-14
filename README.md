@@ -1,24 +1,102 @@
 # hamahiga (浜比嘉)
 
-> Video file analyzer
+> MP4 stream optimizer - Make your video files streamable
 
-Analyze
+A command-line tool that analyzes and optimizes MP4/MOV files for progressive streaming by relocating the moov atom to the beginning of the file. This enables videos to start playing before the entire file downloads.
+
+## Core Functionality
+
+1. **MP4 Analysis** (`analyze` command)
+   - Parses MP4 atom structure
+   - Detects moov/mdat atom positions
+   - Determines if file is optimized for streaming
+   - Shows file size and structure details
+   - Warns about non-standard file extensions
+
+2. **MP4 Optimization** (`optimize` command)
+   - Automatically relocates moov atom to file beginning
+   - Enables progressive streaming/download
+   - Uses FFmpeg's `-movflags faststart` feature
+   - Falls back from GPAC to FFmpeg automatically
+   - Verifies optimization after completion
+   - Skips already-optimized files
+
+## Quick Start
+
+**Analyze a video file:**
 
 ```sh
-hamahiga analyze video.mp4 -v
+hamahiga analyze video.mp4
 ```
 
-Optimize (prefers GPAC, -inter 500ms)
+**Optimize for streaming (automatic moov relocation):**
 
 ```sh
-hamahiga optimize video.mp4 -o optimized.mp4
+hamahiga optimize video.mp4 -o output.mp4
 ```
 
-Force FFmpeg
+**Force FFmpeg (default tries GPAC first):**
 
 ```sh
-hamahiga optimize video.mp4 --use-ffmpeg
+hamahiga optimize video.mp4 -o output.mp4 --use-ffmpeg
 ```
+
+**Verbose output:**
+
+```sh
+hamahiga analyze video.mp4 --verbose
+hamahiga optimize video.mp4 -o output.mp4 --verbose
+```
+
+## What It Does
+
+MP4 files contain a "moov" atom (metadata) and "mdat" atom (media data). For streaming:
+
+- ✅ **Optimized**: `moov` before `mdat` - video starts playing immediately
+- ❌ **Not optimized**: `mdat` before `moov` - entire file must download first
+
+This tool automatically detects and fixes non-streaming MP4 files by moving the moov atom to the beginning.
+
+## Features
+
+- 🔍 **Analyze**: Inspect MP4 atom structure and detect streaming issues
+- ⚡ **Optimize**: Automatically relocate moov atom for progressive streaming
+- 🛠️ **Multiple backends**: Uses GPAC/MP4Box or FFmpeg (with automatic fallback)
+- 📊 **Detailed reports**: Shows file structure, atom positions, and optimization status
+- 🎯 **Smart detection**: Skips already-optimized files
+
+## Installation & Setup
+
+### Windows
+
+1. **Install FFmpeg 7.1 LGPL Shared** (required for the binary to run):
+
+   ```powershell
+   winget install BtbN.FFmpeg.LGPL.Shared.7.1
+   ```
+
+2. **Build the project**:
+
+   ```powershell
+   cargo build --release
+   ```
+
+3. **Run the application**:
+
+   ```powershell
+   # Option 1: Use the helper script (automatically sets PATH)
+   .\run.ps1 analyze video.mp4
+   .\run.ps1 optimize video.mp4 -o output.mp4
+
+   # Option 2: Add FFmpeg to PATH manually and run directly
+   .\target\release\hamahiga.exe analyze video.mp4
+   ```
+
+### Note About Dependencies
+
+This application links dynamically to FFmpeg 7.1 libraries. The FFmpeg DLLs must be in your system PATH or in the same directory as the executable. The helper script `run.ps1` automatically configures the PATH for you.
+
+**License Note**: This project is licensed under MIT/GPL-3.0-or-later; FFmpeg is a separate project under LGPL/GPL — see their license at https://ffmpeg.org/legal.html.
 
 ## Background for the project name
 
@@ -114,116 +192,3 @@ Powershell script uses **winget/scoop first**, with fallback to chocolatey.
 Licensed under [the MIT license](LICENSE).
 
 Copyright (c) [Juga Paazmaya](https://paazmaya.fi) <paazmaya@yahoo.com>
-
-## Getting started (Windows / MSVC)
-
-If you want the project to build with the built-in FFmpeg and GPAC bindings on
-Windows (the default in this repository), you need a native toolchain: MSVC
-build tools, the Windows SDK, and a compatible LLVM (libclang) so `bindgen`
-can parse system headers. Below are two recommended approaches: (A) set up a
-local environment that compiles the bindings with bindgen, or (B) vendor
-pre-generated bindings so contributors don't need libclang.
-
-Choose one of the two workflows below.
-
-A) Local developer setup (recommended for development)
-
-1. Install MSVC toolset (Visual Studio or Build Tools)
-
-	- Install Visual Studio and select "Desktop development with C++" workload,
-	  or install the "Build Tools for Visual Studio" and include the same
-	  workload. See Microsoft docs for details.
-
-2. Install LLVM (provides libclang)
-
-	- Use winget (Windows 10/11) or download installer directly:
-
-	```powershell
-	winget install --id=LLVM.LLVM -e
-	```
-
-	- Typical install path: `C:\Program Files\LLVM`.
-
-3. Set LIBCLANG_PATH to LLVM `bin` (session or system-wide)
-
-	- Session-only (PowerShell):
-	```powershell
-	$env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-	```
-
-	- Persist permanently (Admin PowerShell):
-	```powershell
-	setx LIBCLANG_PATH 'C:\Program Files\LLVM\bin' /M
-	```
-
-4. Install vcpkg and FFmpeg (optional but recommended)
-
-	- Clone and bootstrap vcpkg, then install FFmpeg for x64:
-	```powershell
-	git clone https://github.com/microsoft/vcpkg.git C:\vcpkg
-	cd C:\vcpkg
-	.\bootstrap-vcpkg.bat
-	.\vcpkg.exe install ffmpeg[core]:x64-windows
-	.\vcpkg.exe integrate install
-	```
-
-5. Open an MSVC Developer PowerShell (x64 native) so INCLUDE/LIB/VCINSTALLDIR are set
-
-	- Example (adjust path to your VS install):
-	```powershell
-	& 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
-	```
-
-6. (Optional) Set extra bindgen clang args to help with MSVC attributes
-
-	```powershell
-	$env:BINDGEN_EXTRA_CLANG_ARGS = '-fms-extensions -fdeclspec'
-	```
-
-7. Build the project
-
-	```powershell
-	cargo clean
-	cargo build -v
-	```
-
-Troubleshooting notes:
- - If the build fails in `ffmpeg-sys-next` with libclang header parse errors,
-	ensure `LIBCLANG_PATH` points to a libclang that matches the installed LLVM
-	and that you ran `vcvars64.bat` in the same session so INCLUDE and LIB are set.
- - If errors persist, consider using the vendored bindings workflow below.
-
-B) Vendored bindings (recommended for reproducible builds / CI)
-
-1. On a machine that can run bindgen successfully (CI runner or a dev box with
-	the environment from workflow A), generate bindings and commit them. Example
-	(this repo will include wiring to prefer bundled bindings when present):
-
-	- Generate bindings into `src/bindings/ffmpeg_bindings.rs` by running a small
-	  generator or using the `bindgen` CLI with the correct header set and args.
-
-2. Modify the repo (already wired by the build script) to prefer bundled
-	bindings at build time. If the bindings file exists, bindgen will be skipped.
-
-3. Commit `src/bindings/ffmpeg_bindings.rs` to the repo. Contributors and CI
-	will not need libclang to build.
-
-Tradeoffs:
- - Vendoring bindings is the most reproducible and CI-friendly option. It
-	requires re-generating the bindings when you upgrade the ffmpeg native
-	libraries or change APIs.
- - Building with a local environment is flexible and lets you regenerate
-	bindings locally, but it's more fragile across machines.
-
-Which approach to choose?
- - For a team/CI: vendor the bindings (B).
- - For active development and ABI tinkering: use local setup (A) and commit
-	generated bindings to the repo once stable.
-
----
-
-If you want, I can:
- - Add the build-time wiring that prefers a committed `src/bindings/ffmpeg_bindings.rs` and
-	only runs bindgen when a `GENERATE_BINDINGS=1` env var is set (I can implement that now), or
- - Walk you through setting up LLVM + MSVC on this machine and attempt a build again.
-

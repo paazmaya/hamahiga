@@ -74,20 +74,35 @@ impl Mp4Parser {
 
         let moov_idx = self.atoms.iter().position(|a| a.name == "moov");
         let mdat_idx = self.atoms.iter().position(|a| a.name == "mdat");
+        let ftyp_idx = self.atoms.iter().position(|a| a.name == "ftyp");
 
+        // Check file type
+        if let Some(f) = ftyp_idx {
+            println!("File type: Present at offset {}", self.atoms[f].offset);
+        } else {
+            println!("⚠️  Warning: No ftyp atom (may not be valid MP4)");
+        }
+
+        // Check streaming optimization
         match (moov_idx, mdat_idx) {
             (Some(m), Some(d)) => {
                 if m < d {
-                    println!("✅ Optimized: moov before mdat");
+                    println!("✅ Optimized for streaming: moov before mdat");
+                    println!("   moov position: {} bytes", self.atoms[m].offset);
+                    println!("   mdat position: {} bytes", self.atoms[d].offset);
+                    println!("   Metadata overhead: {} bytes", self.atoms[m].size);
                 } else {
                     println!(
-                        "❌ Not optimized: mdat at {} before moov at {}",
-                        self.atoms[d].offset, self.atoms[m].offset
+                        "❌ NOT optimized for streaming: mdat before moov"
                     );
+                    println!("   mdat position: {} bytes (should be after moov)", self.atoms[d].offset);
+                    println!("   moov position: {} bytes (should be first)", self.atoms[m].offset);
+                    println!("   ⚠️  File will not stream properly - moov atom must be moved to beginning");
                 }
             }
             (Some(_), None) => println!("✅ No mdat found (metadata-only file)"),
-            (None, _) => println!("❌ No moov atom found"),
+            (None, Some(_)) => println!("❌ No moov atom found (invalid MP4)"),
+            (None, None) => println!("❌ No moov or mdat atoms found (not a valid MP4)"),
         }
 
         Ok(())
