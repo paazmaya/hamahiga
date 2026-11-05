@@ -2,7 +2,14 @@
 name = "hamahiga"
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+description = "MP4 stream optimizer that relocates the moov atom for progressive streaming"
+license = "MIT"
+authors = ["Juga Paazmaya <paazmaya@yahoo.com>"]
+homepage = "https://github.com/paazmaya/hamahiga"
+repository = "https://github.com/paazmaya/hamahiga"
+keywords = ["mp4", "video", "streaming", "moov", "ffmpeg"]
+categories = ["command-line-utilities", "multimedia::video"]
+include = ["src/**/*", "build.rs", "Cargo.toml", "LICENSE", "README.md"]
 
 [dependencies]
 clap = { version = "4.5.48", features = ["derive"] }
