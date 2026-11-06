@@ -67,36 +67,95 @@ This tool automatically detects and fixes non-streaming MP4 files by moving the 
 
 ## Installation & Setup
 
+See [rust-ffmpeg Notes on building](https://github.com/zmwangx/rust-ffmpeg/wiki/Notes-on-building) and [ffmpeg-next docs](https://docs.rs/ffmpeg-next/latest/ffmpeg_next/) for upstream binding requirements.
+
+### macOS
+
+On macOS, `pkg-config`, FFmpeg (`ffmpeg-full`), and GPAC (`gpac`) are used:
+
+```sh
+brew install pkg-config ffmpeg-full gpac
+export LDFLAGS="-L/opt/homebrew/opt/ffmpeg-full/lib -L/opt/homebrew/opt/gpac/lib"
+export CPPFLAGS="-I/opt/homebrew/opt/ffmpeg-full/include -I/opt/homebrew/opt/gpac/include"
+export PKG_CONFIG_PATH="/opt/homebrew/opt/ffmpeg-full/lib/pkgconfig:/opt/homebrew/opt/gpac/lib/pkgconfig"
+cargo build --release
+```
+
+### Linux (Debian / Ubuntu)
+
+On Debian-based systems, install `clang`, `pkg-config`, FFmpeg, and GPAC development libraries:
+
+```sh
+sudo apt install -y \
+  clang \
+  pkg-config \
+  libavcodec-dev \
+  libavformat-dev \
+  libavutil-dev \
+  libswscale-dev \
+  libgpac-dev \
+  ffmpeg \
+  gpac
+cargo build --release
+```
+
+### Building a Debian (`.deb`) Package via Docker
+
+To build a Linux release binary and `.deb` package inside Docker using Chainguard's Wolfi-based [`cgr.dev/chainguard/rust:latest-dev`](https://images.chainguard.dev/directory/image/rust/overview) image:
+
+```sh
+./build-deb-docker.sh
+```
+
+The resulting `.deb` package is written to `target/debian/hamahiga_<version>_<arch>.deb`.
+
 ### Windows
 
-1. **Install FFmpeg 7.1 LGPL Shared** (required for the binary to run):
+#### MSVC Toolchain
+
+1. **Install LLVM** (required by `bindgen` / `clang-sys`) and **FFmpeg shared build** (complete with `include` and `lib`):
 
    ```powershell
-   winget install BtbN.FFmpeg.LGPL.Shared.7.1
+   winget install LLVM.LLVM
+   winget install BtbN.FFmpeg.LGPL.Shared.8.0
    ```
 
-2. **Build the project**:
+2. **Configure environment variables**:
+   - Add LLVM's `bin` directory to `PATH` or set `LIBCLANG_PATH`:
+     ```powershell
+     $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+     ```
+   - Set `FFMPEG_DIR` to the FFmpeg directory containing `include` and `lib`:
+     ```powershell
+     $env:FFMPEG_DIR = 'C:\path\to\ffmpeg-shared'
+     ```
+   - Add FFmpeg's `bin` directory to `PATH` so runtime DLLs and `ffmpeg.exe` are found.
+
+3. **Build and run the project**:
 
    ```powershell
    cargo build --release
+   .\target\release\hamahiga.exe analyze video.mp4
+   .\target\release\hamahiga.exe optimize video.mp4 -o output.mp4
    ```
 
-3. **Run the application**:
+#### GNU Toolchain (MSYS2)
 
-   ```powershell
-   # Option 1: Use the helper script (automatically sets PATH)
-   .\run.ps1 analyze video.mp4
-   .\run.ps1 optimize video.mp4 -o output.mp4
-
-   # Option 2: Add FFmpeg to PATH manually and run directly
-   .\target\release\hamahiga.exe analyze video.mp4
+1. Install MSYS2 and required packages:
+   ```sh
+   pacman -S mingw-w64-x86_64-toolchain mingw-w64-x86_64-ffmpeg mingw-w64-x86_64-clang
+   ```
+2. Add `C:\msys64\mingw64\bin` to `PATH` and configure `.cargo/config.toml` if targeting `x86_64-pc-windows-gnu`:
+   ```toml
+   [target.x86_64-pc-windows-gnu]
+   linker = "C:\\msys64\\mingw64\\bin\\gcc.exe"
    ```
 
 ### Note About Dependencies
 
-This application links dynamically to FFmpeg 7.1 libraries. The FFmpeg DLLs must be in your system PATH or in the same directory as the executable. The helper script `run.ps1` automatically configures the PATH for you.
+This application links dynamically to FFmpeg libraries (`ffmpeg-next = "9.0.0"`). On Windows, the FFmpeg DLLs must be in your system `PATH` or in the same directory as the executable.
 
-**License Note**: This project is licensed under MIT/GPL-3.0-or-later; FFmpeg is a separate project under LGPL/GPL — see their license at https://ffmpeg.org/legal.html.
+**License Note**: This project is licensed under MIT; FFmpeg is a separate project under LGPL/GPL — see their license at https://ffmpeg.org/legal.html.
 
 ## Background for the project name
 

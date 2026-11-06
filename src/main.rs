@@ -100,15 +100,19 @@ fn analyze_file(path: &PathBuf, verbose: bool) -> Result<()> {
 
     let metadata = fs::metadata(path)?;
     let file_size = metadata.len();
-    
+
     // Check if it's likely an MP4/MOV file
-    let extension = path.extension()
+    let extension = path
+        .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
-    
+
     if !["mp4", "m4v", "m4a", "mov", "3gp"].contains(&extension.as_str()) {
-        println!("⚠️  Warning: File extension '{}' is not a typical MP4 container format", extension);
+        println!(
+            "⚠️  Warning: File extension '{}' is not a typical MP4 container format",
+            extension
+        );
         println!("   Supported: .mp4, .m4v, .m4a, .mov, .3gp");
     }
 
@@ -119,7 +123,11 @@ fn analyze_file(path: &PathBuf, verbose: bool) -> Result<()> {
 
     println!("=== MP4 Structure Analysis ===");
     println!("File: {}", path.display());
-    println!("Size: {} bytes ({:.2} MB)", file_size, file_size as f64 / 1_048_576.0);
+    println!(
+        "Size: {} bytes ({:.2} MB)",
+        file_size,
+        file_size as f64 / 1_048_576.0
+    );
     println!();
 
     parser.parse_atoms()?;
@@ -150,10 +158,14 @@ fn optimize_file(
     println!("=== MP4 Optimization ===");
     println!("Input:  {}", input.display());
     println!("Output: {}", output.display());
-    
+
     // Check input file size
     let input_size = fs::metadata(input)?.len();
-    println!("Size:   {} bytes ({:.2} MB)", input_size, input_size as f64 / 1_048_576.0);
+    println!(
+        "Size:   {} bytes ({:.2} MB)",
+        input_size,
+        input_size as f64 / 1_048_576.0
+    );
     println!();
 
     // Analyze first
@@ -166,12 +178,12 @@ fn optimize_file(
     if parser.is_optimized() {
         println!("✅ File already optimized for streaming (moov before mdat)");
         println!();
-        
+
         if input == output {
             println!("ℹ️  No changes needed");
             return Ok(());
         }
-        
+
         println!("Copying file to output location...");
         fs::copy(input, output).with_context(|| "Failed to copy file".to_string())?;
         println!("✅ File copied successfully");
@@ -186,8 +198,15 @@ fn optimize_file(
     // Optimization Strategy
     // ====================================================================
 
-    println!("Optimizing with {}...", if use_ffmpeg { "FFmpeg" } else { "GPAC/MP4Box (fallback to FFmpeg)" });
-    
+    println!(
+        "Optimizing with {}...",
+        if use_ffmpeg {
+            "FFmpeg"
+        } else {
+            "GPAC/MP4Box (fallback to FFmpeg)"
+        }
+    );
+
     if use_c_bindings {
         // Direct C library bindings (unsafe but faster)
         if verbose {
@@ -240,15 +259,19 @@ fn optimize_file(
     let output_size = fs::metadata(output)?.len();
     println!();
     println!("✅ Optimization complete!");
-    println!("   Output size: {} bytes ({:.2} MB)", output_size, output_size as f64 / 1_048_576.0);
-    
+    println!(
+        "   Output size: {} bytes ({:.2} MB)",
+        output_size,
+        output_size as f64 / 1_048_576.0
+    );
+
     if output_size > input_size * 110 / 100 {
         println!("   ⚠️  Warning: Output file is >10% larger than input");
     }
 
     println!();
     println!("=== Verifying Optimized File ===");
-    
+
     let verify_file = fs::File::open(output)
         .with_context(|| format!("Failed to open output {}", output.display()))?;
     let mut verify_parser = Mp4Parser::new(verify_file)?;

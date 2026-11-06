@@ -2,6 +2,7 @@
 name = "hamahiga"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.92"
 description = "MP4 stream optimizer that relocates the moov atom for progressive streaming"
 license = "MIT"
 authors = ["Juga Paazmaya <paazmaya@yahoo.com>"]
@@ -16,13 +17,21 @@ clap = { version = "4.5.48", features = ["derive"] }
 indicatif = "0.18.0"  # Progress bar
 anyhow = "1.0.100"      # Error handling
 
-# FFmpeg bindings
+# FFmpeg & GPAC bindings
 # https://github.com/zmwangx/rust-ffmpeg/wiki/Notes-on-building
-# $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-# Using BtbN FFmpeg 7.1 LGPL shared variant installed via winget (compatible with ffmpeg-next 7.1)
-# winget install BtbN.FFmpeg.LGPL.Shared.7.1
-# Note: FFmpeg 8.0 support in ffmpeg-next has breaking API changes, using 7.1 for stability
-ffmpeg-next = "7.1.0"
+# https://docs.rs/ffmpeg-next/latest/ffmpeg_next/
+# Windows (MSVC):
+#   winget install LLVM.LLVM BtbN.FFmpeg.LGPL.Shared.8.0 GPAC.GPAC
+#   $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+#   $env:FFMPEG_DIR = '<path-to-ffmpeg-shared-containing-include-and-lib>'
+# macOS:
+#   brew install pkg-config ffmpeg-full gpac
+#   export LDFLAGS="-L/opt/homebrew/opt/ffmpeg-full/lib -L/opt/homebrew/opt/gpac/lib"
+#   export CPPFLAGS="-I/opt/homebrew/opt/ffmpeg-full/include -I/opt/homebrew/opt/gpac/include"
+#   export PKG_CONFIG_PATH="/opt/homebrew/opt/ffmpeg-full/lib/pkgconfig:/opt/homebrew/opt/gpac/lib/pkgconfig"
+# Linux (Debian/Ubuntu):
+#   apt install -y clang libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libgpac-dev gpac pkg-config
+ffmpeg-next = { version = "9.0.0", default-features = false, features = ["codec", "format", "software-scaling"] }
 
 [build-dependencies]
 pkg-config = "0.3.32"
@@ -32,3 +41,16 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+# https://github.com/kornelski/cargo-deb#packagemetadatadeb-options
+[package.metadata.deb]
+maintainer = "Juga Paazmaya <paazmaya@yahoo.com>"
+copyright = "2026, Juga Paazmaya"
+license-file = ["LICENSE", "0"]
+section = "video"
+priority = "optional"
+depends = "libc6, ffmpeg, gpac"
+assets = [
+  { source = "target/release/hamahiga", dest = "usr/bin/", mode = "755" },
+  { source = "README.md", dest = "usr/share/doc/hamahiga/README.md", mode = "644" },
+]

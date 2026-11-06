@@ -181,13 +181,15 @@ Write-Host "Step 6: Downloading pre-built static libraries..." -ForegroundColor 
 $libDir = "$env:USERPROFILE\.cargo\mp4-libs"
 New-Item -ItemType Directory -Path $libDir -Force | Out-Null
 
-# FFmpeg pre-built
+# FFmpeg pre-built (shared build with headers and import libraries)
+# Per https://github.com/zmwangx/rust-ffmpeg/wiki/Notes-on-building:
+# Set FFMPEG_DIR to the directory containing 'include' and 'lib', and add 'bin' to PATH
 $ffmpegDir = "$libDir\ffmpeg"
 $ffmpegZip = "$libDir\ffmpeg.zip"
 
 if (-not (Test-Path "$ffmpegDir\lib\avformat.lib")) {
-    Write-Host "📥 Downloading FFmpeg libraries..." -ForegroundColor Cyan
-    $ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-lite.zip"
+    Write-Host "📥 Downloading FFmpeg shared libraries (with headers)..." -ForegroundColor Cyan
+    $ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl-shared.zip"
     
     try {
         $ProgressPreference = 'SilentlyContinue'
@@ -204,10 +206,18 @@ if (-not (Test-Path "$ffmpegDir\lib\avformat.lib")) {
         Write-Host "✅ FFmpeg libraries ready" -ForegroundColor Green
     } catch {
         Write-Host "⚠️  Could not download FFmpeg: $_" -ForegroundColor Yellow
-        Write-Host "   Manual: Download from https://github.com/BtbN/FFmpeg-Builds" -ForegroundColor Gray
+        Write-Host "   Manual: Download shared build from https://github.com/BtbN/FFmpeg-Builds" -ForegroundColor Gray
     }
 } else {
     Write-Host "✅ FFmpeg libraries already present" -ForegroundColor Green
+}
+
+$env:FFMPEG_DIR = $ffmpegDir
+if (Test-Path "C:\Program Files\LLVM\bin") {
+    $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+}
+if (Test-Path "$ffmpegDir\bin") {
+    $env:Path = "$ffmpegDir\bin;$env:Path"
 }
 
 # GPAC pre-built (optional)
@@ -317,17 +327,17 @@ if (Test-Path "Cargo.toml") {
     cargo build --release
     
     if ($LASTEXITCODE -eq 0) {
-        $binaryPath = "target\release\mp4-stream-optimizer.exe"
+        $binaryPath = "target\release\hamahiga.exe"
         $binarySize = [math]::Round((Get-Item $binaryPath).Length / 1MB, 2)
         
         Write-Host ""
         Write-Host "✅ Build successful!" -ForegroundColor Green
         Write-Host "   Binary: $binaryPath" -ForegroundColor Cyan
-        Write-Host "   Size: $binarySize MB (fully static)" -ForegroundColor Gray
+        Write-Host "   Size: $binarySize MB" -ForegroundColor Gray
         Write-Host ""
         Write-Host "📋 Usage:" -ForegroundColor Cyan
-        Write-Host "   .\target\release\mp4-stream-optimizer.exe analyze video.mp4" -ForegroundColor White
-        Write-Host "   .\target\release\mp4-stream-optimizer.exe optimize video.mp4 -o out.mp4" -ForegroundColor White
+        Write-Host "   .\target\release\hamahiga.exe analyze video.mp4" -ForegroundColor White
+        Write-Host "   .\target\release\hamahiga.exe optimize video.mp4 -o out.mp4" -ForegroundColor White
     } else {
         Write-Host ""
         Write-Host "❌ Build failed. Check error messages above." -ForegroundColor Red

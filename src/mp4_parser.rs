@@ -92,12 +92,18 @@ impl Mp4Parser {
                     println!("   mdat position: {} bytes", self.atoms[d].offset);
                     println!("   Metadata overhead: {} bytes", self.atoms[m].size);
                 } else {
+                    println!("❌ NOT optimized for streaming: mdat before moov");
                     println!(
-                        "❌ NOT optimized for streaming: mdat before moov"
+                        "   mdat position: {} bytes (should be after moov)",
+                        self.atoms[d].offset
                     );
-                    println!("   mdat position: {} bytes (should be after moov)", self.atoms[d].offset);
-                    println!("   moov position: {} bytes (should be first)", self.atoms[m].offset);
-                    println!("   ⚠️  File will not stream properly - moov atom must be moved to beginning");
+                    println!(
+                        "   moov position: {} bytes (should be first)",
+                        self.atoms[m].offset
+                    );
+                    println!(
+                        "   ⚠️  File will not stream properly - moov atom must be moved to beginning"
+                    );
                 }
             }
             (Some(_), None) => println!("✅ No mdat found (metadata-only file)"),
@@ -117,5 +123,64 @@ impl Mp4Parser {
             (Some(_), None) => true,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_atom(name: &[u8; 4], payload_len: usize) -> Vec<u8> {
+        let total_size = (8 + payload_len) as u32;
+        let mut buf = Vec::with_capacity(total_size as usize);
+        buf.extend_from_slice(&total_size.to_be_bytes());
+        buf.extend_from_slice(name);
+        buf.resize(total_size as usize, 0u8);
+        buf
+    }
+
+    fn write_temp_mp4(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("hamahiga_{tag}_{nanos}.mp4"));
+        let mut file = File::create(&path).unwrap();
+        file.write_all(bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn detects_optimized_mp4_when_moov_precedes_mdat() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&make_atom(b"ftyp", 8));
+        data.extend_from_slice(&make_atom(b"moov", 16));
+        data.extend_from_slice(&make_atom(b"mdat", 32));
+
+        let path = write_temp_mp4("optimized", &data);
+        let file = File::open(&path).unwrap();
+        let mut parser = Mp4Parser::new(file).unwrap();
+        parser.parse_atoms().unwrap();
+
+        assert!(parser.is_optimized());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn detects_unoptimized_mp4_when_mdat_precedes_moov() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&make_atom(b"ftyp", 8));
+        data.extend_from_slice(&make_atom(b"mdat", 32));
+        data.extend_from_slice(&make_atom(b"moov", 16));
+
+        let path = write_temp_mp4("unoptimized", &data);
+        let file = File::open(&path).unwrap();
+        let mut parser = Mp4Parser::new(file).unwrap();
+        parser.parse_atoms().unwrap();
+
+        assert!(!parser.is_optimized());
+        let _ = std::fs::remove_file(path);
     }
 }

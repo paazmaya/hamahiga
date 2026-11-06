@@ -1,17 +1,23 @@
 # Cargo build configuration for hamahiga
-# Using BtbN FFmpeg 7.1 LGPL shared variant
+# https://github.com/zmwangx/rust-ffmpeg/wiki/Notes-on-building
 
 [env]
-# Configure LLVM/Clang for bindgen (required for generating FFmpeg bindings)
-LIBCLANG_PATH = "C:\\Program Files\\LLVM\\bin"
+# Windows (MSVC): clang-sys automatically searches "C:\Program Files\LLVM\bin".
+# Uncomment or set in PowerShell if LLVM is installed in a custom path:
+# LIBCLANG_PATH = "C:\\Program Files\\LLVM\\bin"
 
-# Fix bindgen clang args for MSVC headers compatibility
-BINDGEN_EXTRA_CLANG_ARGS = "--target=x86_64-pc-windows-msvc -fms-extensions -fms-compatibility"
+# Fix bindgen clang args for Windows MSVC headers compatibility (target-specific)
+BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc = "--target=x86_64-pc-windows-msvc -fms-extensions -fms-compatibility"
 
-# Point to BtbN FFmpeg 7.1 installation
-FFMPEG_DIR = "C:\\Users\\Jukka\\AppData\\Local\\Microsoft\\WinGet\\Packages\\BtbN.FFmpeg.LGPL.Shared.7.1_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-n7.1.2-5-g8f77695e65-win64-lgpl-shared-7.1"
+# Windows: Point to BtbN FFmpeg shared installation (set FFMPEG_DIR in environment or uncomment on Windows)
+# FFMPEG_DIR = "C:\\Users\\Jukka\\AppData\\Local\\Microsoft\\WinGet\\Packages\\BtbN.FFmpeg.LGPL.Shared.8.0_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-n8.0-latest-win64-lgpl-shared-8.0"
 
-# Disable vcpkg to use our specified FFmpeg
+# macOS: Allow pkg-config and compilers to locate Homebrew ffmpeg-full and gpac automatically
+PKG_CONFIG_PATH = "/opt/homebrew/opt/ffmpeg-full/lib/pkgconfig:/opt/homebrew/opt/gpac/lib/pkgconfig:/opt/homebrew/lib/pkgconfig"
+LDFLAGS = "-L/opt/homebrew/opt/ffmpeg-full/lib -L/opt/homebrew/opt/gpac/lib"
+CPPFLAGS = "-I/opt/homebrew/opt/ffmpeg-full/include -I/opt/homebrew/opt/gpac/include"
+
+# Disable vcpkg to use our specified FFmpeg or pkg-config
 NO_VCPKG = "1"
 VCPKGRS_DYNAMIC = "0"
 
