@@ -48,15 +48,31 @@ mod ffi {
         }
     }
 
+    fn path_to_c_string(path: &Path) -> anyhow::Result<CString> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            CString::new(path.as_os_str().as_bytes())
+                .map_err(|e| anyhow::anyhow!("Null byte in path {}: {}", path.display(), e))
+        }
+        #[cfg(windows)]
+        {
+            CString::new(path.as_os_str().as_encoded_bytes())
+                .map_err(|e| anyhow::anyhow!("Null byte in path {}: {}", path.display(), e))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let s = path
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid UTF-8 path: {}", path.display()))?;
+            CString::new(s)
+                .map_err(|e| anyhow::anyhow!("Null byte in path {}: {}", path.display(), e))
+        }
+    }
+
     pub fn optimize_with_libgpac(input: &Path, output: &Path, inter_ms: u32) -> anyhow::Result<()> {
-        let in_str = input
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("Invalid UTF-8 path: {}", input.display()))?;
-        let out_str = output
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("Invalid UTF-8 path: {}", output.display()))?;
-        let c_in_path = CString::new(in_str)?;
-        let c_out_path = CString::new(out_str)?;
+        let c_in_path = path_to_c_string(input)?;
+        let c_out_path = path_to_c_string(output)?;
 
         unsafe {
             let init_err = gf_sys_init(GF_MEM_TRACKER_NONE, std::ptr::null());
