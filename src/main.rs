@@ -18,7 +18,7 @@ use mp4_parser::Mp4Parser;
 #[derive(Parser)]
 #[command(name = "mp4-stream-optimizer")]
 #[command(about = "Optimize MP4 files for streaming")]
-#[command(long_about = "Statically-linked FFmpeg and GPAC tool for MP4 streaming optimization")]
+#[command(long_about = "Native FFmpeg and GPAC MP4 streaming optimizer")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -51,10 +51,6 @@ enum Commands {
         /// Force FFmpeg instead of GPAC
         #[arg(long)]
         use_ffmpeg: bool,
-
-        /// Use direct C library bindings (faster, less overhead)
-        #[arg(long)]
-        use_c_bindings: bool,
     },
 }
 
@@ -71,7 +67,6 @@ fn main() -> Result<()> {
             output,
             inter,
             use_ffmpeg,
-            use_c_bindings,
         } => {
             let output_file = output.unwrap_or_else(|| {
                 let mut out = input.clone();
@@ -79,14 +74,7 @@ fn main() -> Result<()> {
                 out
             });
 
-            optimize_file(
-                &input,
-                &output_file,
-                inter,
-                use_ffmpeg,
-                use_c_bindings,
-                cli.verbose,
-            )?;
+            optimize_file(&input, &output_file, inter, use_ffmpeg, cli.verbose)?;
         }
     }
 
@@ -148,7 +136,6 @@ fn optimize_file(
     output: &PathBuf,
     inter: u32,
     use_ffmpeg: bool,
-    use_c_bindings: bool,
     verbose: bool,
 ) -> Result<()> {
     if !input.exists() {
@@ -184,6 +171,13 @@ fn optimize_file(
             return Ok(());
         }
 
+        if paths_refer_to_same_file(input, output)? {
+            return Err(anyhow!(
+                "Input and output must be different files for native optimization: {}",
+                input.display()
+            ));
+        }
+
         println!("Copying file to output location...");
         fs::copy(input, output).with_context(|| "Failed to copy file".to_string())?;
         println!("✅ File copied successfully");
@@ -203,56 +197,32 @@ fn optimize_file(
         if use_ffmpeg {
             "FFmpeg"
         } else {
-            "GPAC/MP4Box (fallback to FFmpeg)"
+            "GPAC (fallback to FFmpeg)"
         }
     );
 
-    if use_c_bindings {
-        // Direct C library bindings (unsafe but faster)
-        if verbose {
-            println!("🔧 Using direct C bindings (low-level)...");
-        }
+    if verbose {
+        println!("🔧 Using direct native library bindings...");
+    }
 
-        if !use_ffmpeg {
-            match gpac_wrapper::optimize_c(input, output, inter, verbose) {
-                Ok(_) => {
-                    println!("✅ GPAC C bindings: optimization complete");
-                }
-                Err(e) => {
-                    if verbose {
-                        println!("⚠️  GPAC C failed: {}, trying FFmpeg", e);
-                    } else {
-                        println!("⚠️  GPAC not available, using FFmpeg");
-                    }
-                    ffmpeg_wrapper::optimize_c(input, output, inter, verbose)?;
-                }
+    if !use_ffmpeg {
+        match GpacOptimizer::optimize(input, output, inter, verbose) {
+            Ok(()) => {
+                println!("✅ GPAC optimization complete");
             }
-        } else {
-            ffmpeg_wrapper::optimize_c(input, output, inter, verbose)?;
+            Err(error) => {
+                if verbose {
+                    println!("⚠️  GPAC failed: {error}, trying FFmpeg");
+                } else {
+                    println!("⚠️  GPAC not available, using FFmpeg");
+                }
+                FfmpegOptimizer::optimize(input, output, verbose).with_context(|| {
+                    format!("GPAC failed ({error}); FFmpeg fallback also failed")
+                })?;
+            }
         }
     } else {
-        // High-level Rust wrappers (safer, some overhead)
-        if verbose {
-            println!("🔧 Using high-level Rust bindings...");
-        }
-
-        if !use_ffmpeg {
-            match GpacOptimizer::optimize(input, output, inter, verbose) {
-                Ok(_) => {
-                    println!("✅ GPAC optimization complete");
-                }
-                Err(e) => {
-                    if verbose {
-                        println!("⚠️  GPAC failed: {}, trying FFmpeg", e);
-                    } else {
-                        println!("⚠️  GPAC not available, using FFmpeg");
-                    }
-                    FfmpegOptimizer::optimize(input, output, verbose)?;
-                }
-            }
-        } else {
-            FfmpegOptimizer::optimize(input, output, verbose)?;
-        }
+        FfmpegOptimizer::optimize(input, output, verbose)?;
     }
 
     // Verify the optimization worked
@@ -279,4 +249,74 @@ fn optimize_file(
     verify_parser.print_detailed()?;
 
     Ok(())
+}
+
+fn paths_refer_to_same_file(input: &PathBuf, output: &PathBuf) -> Result<bool> {
+    if input == output {
+        return Ok(true);
+    }
+
+    if !output.exists() {
+        return Ok(false);
+    }
+
+    Ok(fs::canonicalize(input)? == fs::canonicalize(output)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(0);
+    const UNOPTIMIZED_MP4: &[u8] = include_bytes!("../tests/fixtures/unoptimized.mp4");
+
+    fn fixture(tag: &str) -> PathBuf {
+        let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("hamahiga-{tag}-{}-{id}.mp4", std::process::id()));
+        fs::write(&path, UNOPTIMIZED_MP4).unwrap();
+        path
+    }
+
+    fn assert_optimized(path: &PathBuf) {
+        let mut parser = Mp4Parser::new(fs::File::open(path).unwrap()).unwrap();
+        parser.parse_atoms().unwrap();
+        assert!(parser.is_optimized(), "{} is not optimized", path.display());
+    }
+
+    #[test]
+    fn ffmpeg_backend_optimizes_without_external_processes() {
+        let input = fixture("ffmpeg-input");
+        let output = input.with_extension("optimized.mp4");
+
+        FfmpegOptimizer::optimize(&input, &output, false).unwrap();
+
+        assert_optimized(&output);
+        assert!(output.metadata().unwrap().len() <= input.metadata().unwrap().len() * 2);
+        let _ = fs::remove_file(input);
+        let _ = fs::remove_file(output);
+    }
+
+    #[cfg(has_libgpac)]
+    #[test]
+    fn gpac_backend_optimizes_without_external_processes() {
+        let input = fixture("gpac-input");
+        let output = input.with_extension("optimized.mp4");
+
+        GpacOptimizer::optimize(&input, &output, 500, false).unwrap();
+
+        assert_optimized(&output);
+        let _ = fs::remove_file(input);
+        let _ = fs::remove_file(output);
+    }
+
+    #[test]
+    fn paths_refer_to_same_file_detects_an_existing_alias() {
+        let input = fixture("same-path");
+        let alias = input.parent().unwrap().join(input.file_name().unwrap());
+
+        assert!(paths_refer_to_same_file(&input, &alias).unwrap());
+        let _ = fs::remove_file(input);
+    }
 }

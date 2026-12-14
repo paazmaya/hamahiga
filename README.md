@@ -16,8 +16,9 @@ A command-line tool that analyzes and optimizes MP4/MOV files for progressive st
 2. **MP4 Optimization** (`optimize` command)
    - Automatically relocates moov atom to file beginning
    - Enables progressive streaming/download
-   - Uses FFmpeg's `-movflags faststart` feature
-   - Falls back from GPAC to FFmpeg automatically
+   - Uses native libgpac APIs or FFmpeg's libavformat API
+   - Falls back from GPAC to FFmpeg in-process
+   - Never invokes `MP4Box`, `ffmpeg`, or another media CLI
    - Verifies optimization after completion
    - Skips already-optimized files
 
@@ -61,13 +62,13 @@ This tool automatically detects and fixes non-streaming MP4 files by moving the 
 
 - 🔍 **Analyze**: Inspect MP4 atom structure and detect streaming issues
 - ⚡ **Optimize**: Automatically relocate moov atom for progressive streaming
-- 🛠️ **Multiple backends**: Uses GPAC/MP4Box or FFmpeg (with automatic fallback)
+- 🛠️ **Multiple native backends**: Uses libgpac or FFmpeg libraries with in-process fallback
 - 📊 **Detailed reports**: Shows file structure, atom positions, and optimization status
 - 🎯 **Smart detection**: Skips already-optimized files
 
 ## Installation & Setup
 
-See [rust-ffmpeg Notes on building](https://github.com/zmwangx/rust-ffmpeg/wiki/Notes-on-building) and [ffmpeg-next docs](https://docs.rs/ffmpeg-next/latest/ffmpeg_next/) for upstream binding requirements.
+The build uses the [`ffmpeg-sys-next`](https://docs.rs/ffmpeg-sys-next/latest/ffmpeg_sys_next/) low-level bindings and requires FFmpeg headers/libraries plus `bindgen`'s Clang dependency.
 
 ### macOS
 
@@ -92,10 +93,8 @@ sudo apt install -y \
   libavcodec-dev \
   libavformat-dev \
   libavutil-dev \
-  libswscale-dev \
-  libgpac-dev \
-  ffmpeg \
-  gpac
+  libgpac-dev
+
 cargo build --release
 ```
 
@@ -129,7 +128,7 @@ The resulting `.deb` package is written to `target/debian/hamahiga_<version>_<ar
      ```powershell
      $env:FFMPEG_DIR = 'C:\path\to\ffmpeg-shared'
      ```
-   - Add FFmpeg's `bin` directory to `PATH` so runtime DLLs and `ffmpeg.exe` are found.
+   - Add FFmpeg's `bin` directory to `PATH` or place its DLLs beside `hamahiga.exe`.
 
 3. **Build and run the project**:
 
@@ -153,7 +152,7 @@ The resulting `.deb` package is written to `target/debian/hamahiga_<version>_<ar
 
 ### Note About Dependencies
 
-This application links dynamically to FFmpeg libraries (`ffmpeg-next = "9.0.0"`). On Windows, the FFmpeg DLLs must be in your system `PATH` or in the same directory as the executable.
+This application links directly to FFmpeg and, when detected at build time, GPAC libraries. The default build may dynamically link native libraries. No FFmpeg or GPAC command-line executable is required at runtime. On Windows, dynamically linked FFmpeg/GPAC DLLs must be in `PATH` or beside `hamahiga.exe`.
 
 **License Note**: This project is licensed under MIT; FFmpeg is a separate project under LGPL/GPL — see their license at https://ffmpeg.org/legal.html.
 
@@ -163,50 +162,30 @@ The name of the project is for honouring the legacy of a certain master from the
 
 [Read more about why these martial arts are important for me at `karatejukka.fi`.](https://karatejukka.fi)
 
-## How Rust Uses Static FFmpeg/GPAC
+## Native FFmpeg/GPAC backends
 
-Three integration approaches:
+The GPAC path opens and rewrites the ISO BMFF file directly, applies the requested interleave interval, and writes a streamable output without launching MP4Box. The FFmpeg path uses raw `ffmpeg-sys-next` bindings to stream-copy packets through libavformat and request MP4 fast-start muxing.
 
-1. High-Level Rust Bindings (ffmpeg-next crate)
+`--use-ffmpeg` selects FFmpeg directly. Otherwise optimization uses GPAC first and falls back to FFmpeg in-process if GPAC is unavailable or fails. The former `--use-c-bindings` option was removed because direct native bindings are now the only mode.
 
-Safe abstractions over C libraries
-Some performance overhead
-Used in FfmpegOptimizer::optimize_rust_bindings()
-Requires feature flag: ffmpeg_full
-
-2. Direct C Bindings (ffmpeg_sys_next)
-
-Unsafe raw FFI calls
-Maximum performance
-Low overhead
-Used via optimize_c() functions
-
-3. Subprocess Fallback
-
-Spawns external ffmpeg/MP4Box processes
-Used when Rust bindings unavailable
-Simplest but slowest
-
-## Build
-
-Default (safe Rust bindings)
+## Build and linkage
 
 ```sh
+# Dynamic native libraries
 cargo build --release
+
+# Prefer static FFmpeg and GPAC archives
+cargo build --release --features static-native
+
+# Select static archives independently
+cargo build --release --features static-ffmpeg
+cargo build --release --features static-gpac
+
+# Build an FFmpeg-only binary when libgpac should not be linked or loaded
+HAMAHIGA_DISABLE_GPAC=1 cargo build --release
 ```
 
-Direct C bindings (faster)
-
-```sh
-cargo build --release --features ffmpeg-sys
-```
-
-Both modes available at runtime:
-
-```sh
-hamahiga optimize video.mp4 # Uses Rust bindings
-hamahiga optimize video.mp4 --use-c-bindings # Uses C bindings
-```
+The static features require complete static archives and their transitive dependencies. When a static GPAC graph is incomplete, its build-time probe falls back to a validated dynamic libgpac; selecting `static-ffmpeg` requires a complete FFmpeg static dependency graph.
 
 ## Powershell script helper
 
@@ -232,9 +211,8 @@ Powershell script uses **winget/scoop first**, with fallback to chocolatey.
 # Just run the script
 .\windows-setup.ps1
 
-# Prompts for optional components (FFmpeg, MP4Box)
+# Locates or downloads native FFmpeg/GPAC development libraries
 # Auto-detects best package manager
-# Downloads static libs
 # Builds binary
 ```
 
@@ -243,8 +221,9 @@ Powershell script uses **winget/scoop first**, with fallback to chocolatey.
 - ✅ No admin needed for scoop (user-level install)
 - ✅ Faster than Chocolatey
 - ✅ Modern package managers on Windows
-- ✅ Interactive prompts for optional deps
-- ✅ Single ~60MB static binary output
+- ✅ Interactive prompts for native library support
+- ✅ Selectable static or dynamic native linkage
+- ✅ No FFmpeg or MP4Box executable required at runtime
 
 ## License
 

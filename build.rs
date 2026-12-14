@@ -1,164 +1,245 @@
-// ============================================================================
-// build.rs - Custom Build Script for FFmpeg / GPAC Linking
-// ============================================================================
-
+use pkg_config::Config;
+use std::collections::HashSet;
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-fn add_ldflags_search_paths() {
+fn emit_check_cfg() {
+    println!("cargo:rustc-check-cfg=cfg(has_libgpac)");
+}
+
+fn prefer_static_gpac() -> bool {
+    env::var_os("CARGO_FEATURE_STATIC_GPAC").is_some()
+}
+
+fn native_library_path(library: &pkg_config::Library) -> Option<PathBuf> {
+    let name = library.libs.first()?;
+    library.link_paths.iter().find_map(|dir| {
+        ["dylib", "so", "dll"].into_iter().find_map(|extension| {
+            let path = dir.join(format!("lib{name}.{extension}"));
+            path.is_file().then_some(path)
+        })
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn validate_dynamic_library(path: &Path, visited: &mut HashSet<PathBuf>) -> bool {
+    if !visited.insert(path.to_path_buf()) {
+        return true;
+    }
+
+    let Ok(output) = Command::new("otool").args(["-L"]).arg(path).output() else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+
+    for line in String::from_utf8_lossy(&output.stdout).lines().skip(1) {
+        let Some(dependency) = line.split_whitespace().next() else {
+            continue;
+        };
+        let dependency = Path::new(dependency);
+        if !dependency.is_absolute() {
+            continue;
+        }
+        if !dependency.exists() || !validate_dynamic_library(dependency, visited) {
+            return false;
+        }
+    }
+
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn validate_dynamic_library(path: &Path, visited: &mut HashSet<PathBuf>) -> bool {
+    if !visited.insert(path.to_path_buf()) {
+        return true;
+    }
+
+    let Ok(output) = Command::new("ldd").arg(path).output() else {
+        return false;
+    };
+    output.status.success() && !String::from_utf8_lossy(&output.stdout).contains("not found")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn validate_dynamic_library(path: &Path, visited: &mut HashSet<PathBuf>) -> bool {
+    let _ = (path, visited);
+    true
+}
+
+fn dynamic_gpac_is_loadable(library: &pkg_config::Library) -> bool {
+    native_library_path(library)
+        .is_some_and(|path| validate_dynamic_library(&path, &mut HashSet::new()))
+}
+
+fn gpac_from_directory(library_dir: &Path, prefer_static: bool) -> bool {
+    if !library_dir.is_dir() {
+        return false;
+    }
+
+    if prefer_static {
+        let has_static_archive = ["libgpac.a", "libgpac.lib", "gpac.lib"]
+            .into_iter()
+            .any(|name| library_dir.join(name).is_file());
+        if !has_static_archive {
+            return gpac_from_directory(library_dir, false);
+        }
+    } else {
+        #[cfg(target_os = "macos")]
+        {
+            let path = library_dir.join("libgpac.dylib");
+            if !path.is_file() || !validate_dynamic_library(&path, &mut HashSet::new()) {
+                return false;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let path = library_dir.join("libgpac.so");
+            if !path.is_file() || !validate_dynamic_library(&path, &mut HashSet::new()) {
+                return false;
+            }
+        }
+    }
+
+    println!("cargo:rustc-link-search=native={}", library_dir.display());
+    let kind = if prefer_static { "static" } else { "dylib" };
+    let windows = env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("windows");
+    let name = if windows { "libgpac" } else { "gpac" };
+    println!("cargo:rustc-link-lib={kind}={name}");
+    println!("cargo:rustc-cfg=has_libgpac");
+    true
+}
+
+fn probe_gpac(prefer_static: bool) -> bool {
+    if prefer_static {
+        let mut inspection = Config::new();
+        inspection.cargo_metadata(false).statik(true);
+        if let Ok(library) = inspection.probe("gpac") {
+            let paths_exist = library.link_paths.iter().all(|path| path.exists());
+            let archives_exist = library.libs.iter().all(|lib| {
+                library.link_paths.iter().any(|path| {
+                    path.join(format!("lib{lib}.a")).is_file()
+                        || path.join(format!("{lib}.lib")).is_file()
+                })
+            });
+            if paths_exist && archives_exist && Config::new().statik(true).probe("gpac").is_ok() {
+                println!("cargo:rustc-cfg=has_libgpac");
+                return true;
+            }
+            println!(
+                "cargo:warning=Static libgpac metadata references a missing directory; using dynamic libgpac"
+            );
+        }
+    } else {
+        let mut inspection = Config::new();
+        inspection.cargo_metadata(false);
+        if let Ok(library) = inspection.probe("gpac") {
+            if dynamic_gpac_is_loadable(&library) && Config::new().probe("gpac").is_ok() {
+                println!("cargo:rustc-cfg=has_libgpac");
+                return true;
+            }
+            println!("cargo:warning=libgpac has unresolved native dependencies; using FFmpeg only");
+        }
+    }
+
+    if prefer_static {
+        let mut inspection = Config::new();
+        inspection.cargo_metadata(false);
+        if inspection
+            .probe("gpac")
+            .is_ok_and(|library| dynamic_gpac_is_loadable(&library))
+            && Config::new().probe("gpac").is_ok()
+        {
+            println!("cargo:rustc-cfg=has_libgpac");
+            return true;
+        }
+        println!("cargo:warning=libgpac has unresolved native dependencies; using FFmpeg only");
+    }
+
+    false
+}
+
+fn configured_gpac_dir() -> Option<PathBuf> {
+    env::var_os("GPAC_DIR")
+        .map(PathBuf::from)
+        .map(|root| root.join("lib"))
+}
+
+fn conventional_gpac_dirs() -> Vec<PathBuf> {
+    let target_windows = env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("windows");
+    if target_windows {
+        let home = env::var_os("USERPROFILE")
+            .or_else(|| env::var_os("HOME"))
+            .map(PathBuf::from);
+        return home
+            .map(|root| root.join(".cargo/mp4-libs/gpac/lib"))
+            .into_iter()
+            .collect();
+    }
+
+    [
+        "/opt/homebrew/opt/gpac/lib",
+        "/opt/homebrew/lib",
+        "/usr/local/opt/gpac/lib",
+        "/usr/local/lib",
+        "/usr/lib",
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect()
+}
+
+fn main() {
+    emit_check_cfg();
+
+    for variable in [
+        "FFMPEG_DIR",
+        "GPAC_DIR",
+        "PKG_CONFIG_PATH",
+        "LDFLAGS",
+        "CPPFLAGS",
+        "LIBRARY_PATH",
+        "HAMAHIGA_DISABLE_GPAC",
+    ] {
+        println!("cargo:rerun-if-env-changed={variable}");
+    }
+
     if let Ok(ldflags) = env::var("LDFLAGS") {
         for token in ldflags.split_whitespace() {
             if let Some(path) = token.strip_prefix("-L")
                 && !path.is_empty()
-                && Path::new(path).exists()
+                && Path::new(path).is_dir()
             {
                 println!("cargo:rustc-link-search=native={path}");
             }
         }
     }
-}
 
-fn main() {
-    let user_profile = env::var("USERPROFILE").unwrap_or_default();
-    let cargo_dir = if user_profile.is_empty() {
-        env::var("HOME").unwrap_or_default()
-    } else {
-        user_profile
-    };
-
-    let os = env::var("OS").unwrap_or_default();
-    let target = env::var("TARGET").unwrap_or_default();
-
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
-    println!("cargo:rerun-if-env-changed=GPAC_DIR");
-    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
-    println!("cargo:rerun-if-env-changed=LDFLAGS");
-    println!("cargo:rerun-if-env-changed=CPPFLAGS");
-    println!("cargo:rustc-check-cfg=cfg(has_libgpac)");
-
-    add_ldflags_search_paths();
-
-    // ====================================================================
-    // Windows Configuration
-    // ====================================================================
-    if os.contains("Windows") || target.contains("windows") {
-        let lib_dir = format!("{}/.cargo/mp4-libs", cargo_dir);
-        let ffmpeg_lib = format!("{}/ffmpeg/lib", lib_dir);
-        let gpac_lib = format!("{}/gpac/lib", lib_dir);
-
-        if let Ok(ffmpeg_dir) = env::var("FFMPEG_DIR") {
-            let dir_lib = format!("{}/lib", ffmpeg_dir);
-            if Path::new(&dir_lib).exists() {
-                println!("cargo:rustc-link-search=native={}", dir_lib);
-            }
-        }
-
-        if Path::new(&ffmpeg_lib).exists() {
-            println!("cargo:rustc-link-search=native={}", ffmpeg_lib);
-        }
-
-        // FFmpeg libraries (order critical!)
-        // FFmpeg deps MUST be in this order: avformat → avcodec → avutil → swscale
-        println!("cargo:rustc-link-lib=avformat");
-        println!("cargo:rustc-link-lib=avcodec");
-        println!("cargo:rustc-link-lib=avutil");
-        println!("cargo:rustc-link-lib=swscale");
-
-        // GPAC (optional, if present via GPAC_DIR or .cargo/mp4-libs/gpac/lib)
-        if let Ok(gpac_dir) = env::var("GPAC_DIR") {
-            let dir_lib = format!("{}/lib", gpac_dir);
-            if Path::new(&dir_lib).exists() {
-                println!("cargo:rustc-link-search=native={}", dir_lib);
-                println!("cargo:rustc-link-lib=libgpac");
-                println!("cargo:rustc-cfg=has_libgpac");
-            }
-        } else if Path::new(&gpac_lib).exists() {
-            println!("cargo:rustc-link-search=native={}", gpac_lib);
-            println!("cargo:rustc-link-lib=static=libgpac");
-            println!("cargo:rustc-cfg=has_libgpac");
-        }
-
-        // Windows system libraries
-        println!("cargo:rustc-link-lib=dylib=ws2_32");
-        println!("cargo:rustc-link-lib=dylib=winmm");
-        println!("cargo:rustc-link-lib=dylib=user32");
-        println!("cargo:rustc-link-lib=dylib=ole32");
-        println!("cargo:rustc-link-lib=dylib=shell32");
-        println!("cargo:rustc-link-lib=dylib=advapi32");
+    if env::var_os("HAMAHIGA_DISABLE_GPAC").is_some() {
+        println!("cargo:warning=libgpac disabled by HAMAHIGA_DISABLE_GPAC");
+        return;
     }
-    // ====================================================================
-    // macOS Configuration
-    // ====================================================================
-    else if target.contains("darwin") || cfg!(target_os = "macos") {
-        for dir in [
-            "/opt/homebrew/opt/ffmpeg-full/lib",
-            "/opt/homebrew/opt/gpac/lib",
-            "/opt/homebrew/lib",
-            "/usr/local/opt/ffmpeg-full/lib",
-            "/usr/local/opt/gpac/lib",
-            "/usr/local/lib",
-        ] {
-            if Path::new(dir).exists() {
-                println!("cargo:rustc-link-search=native={dir}");
-            }
-        }
 
-        if pkg_config::probe_library("libavformat").is_err() {
-            println!("cargo:rustc-link-lib=dylib=avformat");
-            println!("cargo:rustc-link-lib=dylib=avcodec");
-            println!("cargo:rustc-link-lib=dylib=avutil");
-            println!("cargo:rustc-link-lib=dylib=swscale");
-        }
-
-        if pkg_config::probe_library("gpac").is_ok() {
-            println!("cargo:rustc-cfg=has_libgpac");
-        } else if Path::new("/opt/homebrew/opt/gpac/lib/libgpac.dylib").exists()
-            || Path::new("/opt/homebrew/lib/libgpac.dylib").exists()
-            || Path::new("/usr/local/lib/libgpac.dylib").exists()
-        {
-            println!("cargo:rustc-link-lib=dylib=gpac");
-            println!("cargo:rustc-cfg=has_libgpac");
-        }
-
-        // macOS system frameworks
-        println!("cargo:rustc-link-lib=framework=CoreFoundation");
-        println!("cargo:rustc-link-lib=framework=Security");
+    let prefer_static = prefer_static_gpac();
+    if probe_gpac(prefer_static) {
+        return;
     }
-    // ====================================================================
-    // Linux Configuration
-    // ====================================================================
-    else if target.contains("linux") || cfg!(target_os = "linux") {
-        for dir in [
-            "/usr/local/lib",
-            "/usr/lib",
-            "/usr/lib/x86_64-linux-gnu",
-            "/usr/lib/aarch64-linux-gnu",
-        ] {
-            if Path::new(dir).exists() {
-                println!("cargo:rustc-link-search=native={dir}");
-            }
-        }
 
-        if pkg_config::probe_library("libavformat").is_err() {
-            println!("cargo:rustc-link-lib=dylib=avformat");
-            println!("cargo:rustc-link-lib=dylib=avcodec");
-            println!("cargo:rustc-link-lib=dylib=avutil");
-            println!("cargo:rustc-link-lib=dylib=swscale");
+    let dirs = configured_gpac_dir()
+        .into_iter()
+        .chain(conventional_gpac_dirs())
+        .collect::<Vec<_>>();
+    for dir in &dirs {
+        if gpac_from_directory(dir, prefer_static) {
+            return;
         }
-
-        if pkg_config::probe_library("gpac").is_ok() {
-            println!("cargo:rustc-cfg=has_libgpac");
-        } else if Path::new("/usr/lib/libgpac.so").exists()
-            || Path::new("/usr/local/lib/libgpac.so").exists()
-            || Path::new("/usr/lib/x86_64-linux-gnu/libgpac.so").exists()
-            || Path::new("/usr/lib/aarch64-linux-gnu/libgpac.so").exists()
-        {
-            println!("cargo:rustc-link-lib=dylib=gpac");
-            println!("cargo:rustc-cfg=has_libgpac");
-        }
-
-        // Linux system libraries
-        println!("cargo:rustc-link-lib=dylib=pthread");
     }
+
+    println!(
+        "cargo:warning=libgpac was not found; GPAC will fall back to the FFmpeg backend at runtime"
+    );
 }

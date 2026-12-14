@@ -1,49 +1,107 @@
-// ============================================================================
-// src/gpac_wrapper.rs - GPAC/MP4Box Integration
-// ============================================================================
+use anyhow::Result;
+#[cfg(not(has_libgpac))]
+use anyhow::anyhow;
+use std::path::Path;
 
-use anyhow::{Result, anyhow};
-use std::path::PathBuf;
-use std::process::Command;
+pub struct GpacOptimizer;
+
+impl GpacOptimizer {
+    pub fn optimize(input: &Path, output: &Path, inter: u32, verbose: bool) -> Result<()> {
+        #[cfg(has_libgpac)]
+        {
+            if verbose {
+                println!("⚙️  GPAC (direct libgpac bindings)");
+            }
+            ffi::optimize_with_libgpac(input, output, inter)
+        }
+
+        #[cfg(not(has_libgpac))]
+        {
+            let _ = (input, output, inter, verbose);
+            Err(anyhow!(
+                "GPAC support was not linked into this build; use a build with libgpac or --use-ffmpeg"
+            ))
+        }
+    }
+}
 
 #[cfg(has_libgpac)]
 mod ffi {
     use std::ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void};
     use std::path::Path;
+    use std::ptr;
 
-    pub type GfIsoFile = c_void;
-    pub type GfErr = c_int;
+    type GfIsoFile = c_void;
+    type GfErr = c_int;
 
-    pub const GF_OK: GfErr = 0;
-    pub const GF_MEM_TRACKER_NONE: c_uint = 0;
-    pub const GF_ISOM_OPEN_EDIT: c_uint = 3;
+    const GF_OK: GfErr = 0;
+    const GF_MEM_TRACKER_NONE: c_uint = 0;
+    const GF_ISOM_OPEN_EDIT: c_uint = 3;
 
-    #[cfg_attr(target_os = "windows", link(name = "libgpac"))]
-    #[cfg_attr(not(target_os = "windows"), link(name = "gpac"))]
     unsafe extern "C" {
-        pub fn gf_sys_init(mem_tracker_type: c_uint, profile: *const c_char) -> GfErr;
-        pub fn gf_sys_close();
-        pub fn gf_error_to_string(err: GfErr) -> *const c_char;
-        pub fn gf_isom_open(
+        fn gf_sys_init(mem_tracker_type: c_uint, profile: *const c_char) -> GfErr;
+        fn gf_sys_close();
+        fn gf_error_to_string(err: GfErr) -> *const c_char;
+        fn gf_isom_open(
             file_name: *const c_char,
             open_mode: c_uint,
             tmp_dir: *const c_char,
         ) -> *mut GfIsoFile;
-        pub fn gf_isom_disable_inplace_rewrite(isom_file: *mut GfIsoFile);
-        pub fn gf_isom_make_interleave(isom_file: *mut GfIsoFile, time_in_sec: c_double) -> GfErr;
-        pub fn gf_isom_set_final_name(isom_file: *mut GfIsoFile, file_name: *const c_char)
-        -> GfErr;
-        pub fn gf_isom_close(isom_file: *mut GfIsoFile) -> GfErr;
-        pub fn gf_isom_delete(isom_file: *mut GfIsoFile);
+        fn gf_isom_disable_inplace_rewrite(isom_file: *mut GfIsoFile);
+        fn gf_isom_make_interleave(isom_file: *mut GfIsoFile, time_in_sec: c_double) -> GfErr;
+        fn gf_isom_set_final_name(isom_file: *mut GfIsoFile, file_name: *mut c_char) -> GfErr;
+        fn gf_isom_close(isom_file: *mut GfIsoFile) -> GfErr;
+        fn gf_isom_delete(isom_file: *mut GfIsoFile);
     }
 
-    fn err_string(err: GfErr) -> String {
+    struct System {
+        initialized: bool,
+    }
+
+    impl System {
+        fn initialize() -> anyhow::Result<Self> {
+            let result = unsafe { gf_sys_init(GF_MEM_TRACKER_NONE, ptr::null()) };
+            if result != GF_OK {
+                return Err(anyhow::anyhow!(
+                    "initializing libgpac failed: {}",
+                    error_message(result)
+                ));
+            }
+            Ok(Self { initialized: true })
+        }
+    }
+
+    impl Drop for System {
+        fn drop(&mut self) {
+            if self.initialized {
+                unsafe {
+                    gf_sys_close();
+                }
+                self.initialized = false;
+            }
+        }
+    }
+
+    struct IsoFile(*mut GfIsoFile);
+
+    impl Drop for IsoFile {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    gf_isom_delete(self.0);
+                }
+                self.0 = ptr::null_mut();
+            }
+        }
+    }
+
+    fn error_message(error: GfErr) -> String {
         unsafe {
-            let ptr = gf_error_to_string(err);
-            if ptr.is_null() {
-                format!("GPAC error code {err}")
+            let message = gf_error_to_string(error);
+            if message.is_null() {
+                format!("GPAC error {error}")
             } else {
-                CStr::from_ptr(ptr).to_string_lossy().into_owned()
+                CStr::from_ptr(message).to_string_lossy().into_owned()
             }
         }
     }
@@ -53,157 +111,86 @@ mod ffi {
         {
             use std::os::unix::ffi::OsStrExt;
             CString::new(path.as_os_str().as_bytes())
-                .map_err(|e| anyhow::anyhow!("Null byte in path {}: {}", path.display(), e))
+                .map_err(|_| anyhow::anyhow!("Path contains a null byte: {}", path.display()))
         }
+
         #[cfg(windows)]
         {
             CString::new(path.as_os_str().as_encoded_bytes())
-                .map_err(|e| anyhow::anyhow!("Null byte in path {}: {}", path.display(), e))
+                .map_err(|_| anyhow::anyhow!("Path contains a null byte: {}", path.display()))
         }
+
         #[cfg(not(any(unix, windows)))]
         {
-            let s = path
+            let value = path
                 .to_str()
-                .ok_or_else(|| anyhow::anyhow!("Invalid UTF-8 path: {}", path.display()))?;
-            CString::new(s)
-                .map_err(|e| anyhow::anyhow!("Null byte in path {}: {}", path.display(), e))
+                .ok_or_else(|| anyhow::anyhow!("Path is not valid UTF-8: {}", path.display()))?;
+            CString::new(value)
+                .map_err(|_| anyhow::anyhow!("Path contains a null byte: {}", path.display()))
         }
     }
 
     pub fn optimize_with_libgpac(input: &Path, output: &Path, inter_ms: u32) -> anyhow::Result<()> {
-        let c_in_path = path_to_c_string(input)?;
-        let c_out_path = path_to_c_string(output)?;
+        if inter_ms == 0 {
+            return Err(anyhow::anyhow!(
+                "GPAC interleave interval must be greater than zero"
+            ));
+        }
+
+        let input_name = path_to_c_string(input)?;
+        let output_name = path_to_c_string(output)?;
+        let _system = System::initialize()?;
+        let mut file =
+            IsoFile(unsafe { gf_isom_open(input_name.as_ptr(), GF_ISOM_OPEN_EDIT, ptr::null()) });
+
+        if file.0.is_null() {
+            return Err(anyhow::anyhow!(
+                "libgpac could not open {}",
+                input.display()
+            ));
+        }
 
         unsafe {
-            let init_err = gf_sys_init(GF_MEM_TRACKER_NONE, std::ptr::null());
-            if init_err != GF_OK {
-                return Err(anyhow::anyhow!(
-                    "gf_sys_init failed: {}",
-                    err_string(init_err)
-                ));
-            }
+            gf_isom_disable_inplace_rewrite(file.0);
+        }
 
-            let isom = gf_isom_open(c_in_path.as_ptr(), GF_ISOM_OPEN_EDIT, std::ptr::null());
-            if isom.is_null() {
-                gf_sys_close();
-                return Err(anyhow::anyhow!(
-                    "gf_isom_open failed on {}",
-                    input.display()
-                ));
-            }
+        let result = unsafe { gf_isom_set_final_name(file.0, output_name.as_ptr().cast_mut()) };
+        if result != GF_OK {
+            return Err(anyhow::anyhow!(
+                "setting the GPAC output path failed: {}",
+                error_message(result)
+            ));
+        }
 
-            gf_isom_disable_inplace_rewrite(isom);
+        let interval_seconds = f64::from(inter_ms) / 1000.0;
+        let result = unsafe { gf_isom_make_interleave(file.0, interval_seconds) };
+        if result != GF_OK {
+            return Err(anyhow::anyhow!(
+                "interleaving with GPAC failed: {}",
+                error_message(result)
+            ));
+        }
 
-            let name_err = gf_isom_set_final_name(isom, c_out_path.as_ptr());
-            if name_err != GF_OK {
-                gf_isom_delete(isom);
-                gf_sys_close();
-                return Err(anyhow::anyhow!(
-                    "gf_isom_set_final_name failed: {}",
-                    err_string(name_err)
-                ));
-            }
-
-            let inter_sec = f64::from(inter_ms) / 1000.0;
-            let inter_err = gf_isom_make_interleave(isom, inter_sec);
-            if inter_err != GF_OK {
-                gf_isom_delete(isom);
-                gf_sys_close();
-                return Err(anyhow::anyhow!(
-                    "gf_isom_make_interleave failed: {}",
-                    err_string(inter_err)
-                ));
-            }
-
-            let close_err = gf_isom_close(isom);
-            gf_sys_close();
-            if close_err != GF_OK {
-                return Err(anyhow::anyhow!(
-                    "gf_isom_close failed: {}",
-                    err_string(close_err)
-                ));
-            }
+        let result = unsafe { gf_isom_close(file.0) };
+        file.0 = ptr::null_mut();
+        if result != GF_OK {
+            return Err(anyhow::anyhow!(
+                "writing the GPAC output failed: {}",
+                error_message(result)
+            ));
         }
 
         Ok(())
     }
-}
 
-pub struct GpacOptimizer;
+    #[cfg(test)]
+    mod tests {
+        use super::path_to_c_string;
+        use std::path::Path;
 
-impl GpacOptimizer {
-    /// Resolve the MP4Box executable path, preferring Homebrew gpac on macOS if present
-    fn mp4box_executable() -> &'static str {
-        #[cfg(target_os = "macos")]
-        {
-            if std::path::Path::new("/opt/homebrew/opt/gpac/bin/MP4Box").exists() {
-                return "/opt/homebrew/opt/gpac/bin/MP4Box";
-            }
-            if std::path::Path::new("/opt/homebrew/bin/MP4Box").exists() {
-                return "/opt/homebrew/bin/MP4Box";
-            }
-        }
-        "MP4Box"
-    }
-
-    /// Optimize using MP4Box subprocess
-    pub fn optimize(input: &PathBuf, output: &PathBuf, inter: u32, verbose: bool) -> Result<()> {
-        let mp4box_bin = Self::mp4box_executable();
-        if verbose {
-            println!("🔧 GPAC/MP4Box (subprocess: {})", mp4box_bin);
-        }
-
-        let cmd = Command::new(mp4box_bin)
-            .arg("-inter")
-            .arg(inter.to_string())
-            .arg(input)
-            .arg("-out")
-            .arg(output)
-            .output()
-            .map_err(|e| anyhow!("MP4Box execution failed: {}", e))?;
-
-        if !cmd.status.success() {
-            let stderr = String::from_utf8_lossy(&cmd.stderr);
-            return Err(anyhow!("MP4Box error: {}", stderr));
-        }
-
-        if verbose {
-            println!("  ✅ Optimization complete");
-        }
-
-        Ok(())
-    }
-}
-
-/// Direct C bindings for GPAC library (`libgpac`)
-pub fn optimize_c(input: &PathBuf, output: &PathBuf, inter: u32, verbose: bool) -> Result<()> {
-    #[cfg(has_libgpac)]
-    {
-        if verbose {
-            println!("⚙️  GPAC (direct libgpac C bindings)");
-        }
-        match ffi::optimize_with_libgpac(input, output, inter) {
-            Ok(()) => {
-                if verbose {
-                    println!("  ✅ libgpac C optimization complete");
-                }
-                return Ok(());
-            }
-            Err(e) => {
-                if verbose {
-                    println!(
-                        "⚠️  libgpac FFI failed ({}), falling back to MP4Box subprocess",
-                        e
-                    );
-                }
-            }
+        #[test]
+        fn converts_normal_path_for_ffi() {
+            assert!(path_to_c_string(Path::new("input.mp4")).is_ok());
         }
     }
-
-    #[cfg(not(has_libgpac))]
-    if verbose {
-        println!("⚙️  GPAC (libgpac not linked at build time, using MP4Box subprocess)");
-    }
-
-    GpacOptimizer::optimize(input, output, inter, verbose)
 }

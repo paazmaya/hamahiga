@@ -61,8 +61,8 @@ docker run --rm \
         cargo --version
         pkg-config --modversion libavformat libavcodec libavutil libswscale
 
-        echo "--> Building release binary (with cargo-auditable metadata)..."
-        cargo build --release
+        echo "--> Building release binary with preferred static native libraries..."
+        cargo build --release --features static-native
 
         echo "--> Running unit tests..."
         cargo test --release
@@ -94,7 +94,7 @@ Section: video
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
-Depends: libc6, ffmpeg, gpac
+Depends: libc6
 Maintainer: ${PKG_MAINTAINER}
 Homepage: ${PKG_HOMEPAGE}
 Description: ${PKG_DESC}

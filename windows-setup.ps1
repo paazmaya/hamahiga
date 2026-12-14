@@ -118,65 +118,9 @@ if (Get-Command pkg-config -ErrorAction SilentlyContinue) {
     Write-Host "✅ pkg-config installed" -ForegroundColor Green
 }
 
-# Step 4: Install FFmpeg (optional, for runtime use)
+# Step 4: Download pre-built native libraries
 Write-Host ""
-Write-Host "Step 4: Installing FFmpeg (optional)..." -ForegroundColor Yellow
-
-if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
-    Write-Host "✅ FFmpeg already installed" -ForegroundColor Green
-} else {
-    $installFFmpeg = Read-Host "Install FFmpeg for runtime? (y/n)"
-    if ($installFFmpeg -eq "y") {
-        Write-Host "📥 Installing FFmpeg via $packageManager..." -ForegroundColor Cyan
-        
-        switch ($packageManager) {
-            "winget" {
-                winget install Gyan.FFmpeg -e --silent
-            }
-            "scoop" {
-                scoop install ffmpeg
-            }
-            "choco" {
-                choco install ffmpeg -y --no-progress
-            }
-        }
-        Write-Host "✅ FFmpeg installed" -ForegroundColor Green
-    } else {
-        Write-Host "⏭️  Skipping FFmpeg installation" -ForegroundColor Gray
-    }
-}
-
-# Step 5: Install MP4Box/GPAC (optional)
-Write-Host ""
-Write-Host "Step 5: Installing MP4Box/GPAC (optional)..." -ForegroundColor Yellow
-
-if (Get-Command MP4Box -ErrorAction SilentlyContinue) {
-    Write-Host "✅ MP4Box already installed" -ForegroundColor Green
-} else {
-    $installGPAC = Read-Host "Install MP4Box for runtime? (y/n)"
-    if ($installGPAC -eq "y") {
-        Write-Host "📥 Installing GPAC/MP4Box via $packageManager..." -ForegroundColor Cyan
-        
-        switch ($packageManager) {
-            "winget" {
-                winget install GPAC.GPAC -e --silent
-            }
-            "scoop" {
-                scoop install gpac
-            }
-            "choco" {
-                choco install gpac -y --no-progress
-            }
-        }
-        Write-Host "✅ GPAC/MP4Box installed" -ForegroundColor Green
-    } else {
-        Write-Host "⏭️  Skipping MP4Box installation" -ForegroundColor Gray
-    }
-}
-
-# Step 6: Download pre-built static libraries
-Write-Host ""
-Write-Host "Step 6: Downloading pre-built static libraries..." -ForegroundColor Yellow
+Write-Host "Step 4: Downloading native libraries..." -ForegroundColor Yellow
 
 $libDir = "$env:USERPROFILE\.cargo\mp4-libs"
 New-Item -ItemType Directory -Path $libDir -Force | Out-Null
@@ -248,87 +192,41 @@ if ($buildGPAC -eq "y") {
     } else {
         Write-Host "✅ GPAC libraries already present" -ForegroundColor Green
     }
+    if (Test-Path "$gpacDir\lib") {
+        $env:GPAC_DIR = $gpacDir
+    }
 } else {
     Write-Host "⏭️  Building without GPAC (FFmpeg-only mode)" -ForegroundColor Gray
 }
 
-# Step 7: Create build.rs
+# Step 5: Refresh environment
 Write-Host ""
-Write-Host "Step 7: Creating build.rs..." -ForegroundColor Yellow
-
-$buildRsContent = @"
-use std::env;
-
-fn main() {
-    let user_profile = env::var("USERPROFILE").unwrap();
-    let lib_dir = format!("{}\.cargo\mp4-libs", user_profile);
-    
-    // FFmpeg static libs
-    let ffmpeg_lib = format!("{}\ffmpeg\lib", lib_dir);
-    println!("cargo:rustc-link-search=native={}", ffmpeg_lib);
-    
-    // GPAC static libs (if available)
-    let gpac_lib = format!("{}\gpac\lib", lib_dir);
-    if std::path::Path::new(&gpac_lib).exists() {
-        println!("cargo:rustc-link-search=native={}", gpac_lib);
-    }
-    
-    // FFmpeg libraries (must be in order)
-    println!("cargo:rustc-link-lib=static=avformat");
-    println!("cargo:rustc-link-lib=static=avcodec");
-    println!("cargo:rustc-link-lib=static=avutil");
-    println!("cargo:rustc-link-lib=static=swscale");
-    
-    // GPAC (if available)
-    if std::path::Path::new(&gpac_lib).exists() {
-        println!("cargo:rustc-link-lib=static=gpac");
-    }
-    
-    // Windows system libraries
-    println!("cargo:rustc-link-lib=dylib=ws2_32");
-    println!("cargo:rustc-link-lib=dylib=winmm");
-    println!("cargo:rustc-link-lib=dylib=user32");
-    println!("cargo:rustc-link-lib=dylib=ole32");
-    println!("cargo:rustc-link-lib=dylib=shell32");
-    
-    println!("cargo:rerun-if-changed=build.rs");
-}
-"@
-
-if (Test-Path "build.rs") {
-    $backup = Read-Host "Overwrite existing build.rs? (y/n)"
-    if ($backup -ne "y") {
-        Write-Host "⏭️  Keeping existing build.rs" -ForegroundColor Gray
-    } else {
-        $buildRsContent | Out-File -FilePath "build.rs" -Encoding UTF8 -Force
-        Write-Host "✅ build.rs created" -ForegroundColor Green
-    }
-} else {
-    $buildRsContent | Out-File -FilePath "build.rs" -Encoding UTF8
-    Write-Host "✅ build.rs created" -ForegroundColor Green
-}
-
-# Step 8: Refresh environment
-Write-Host ""
-Write-Host "Step 8: Refreshing environment..." -ForegroundColor Yellow
+Write-Host "Step 5: Refreshing environment..." -ForegroundColor Yellow
 
 $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
 Write-Host "✅ Environment variables loaded" -ForegroundColor Green
 
-# Step 9: Build project
+# Step 6: Build project
 Write-Host ""
-Write-Host "Step 9: Building Rust project..." -ForegroundColor Yellow
+Write-Host "Step 6: Building Rust project..." -ForegroundColor Yellow
 
 if (Test-Path "Cargo.toml") {
     Write-Host "📦 Compiling in release mode..." -ForegroundColor Cyan
     Write-Host "   (This may take 3-5 minutes on first build)" -ForegroundColor Gray
     Write-Host ""
     
-    cargo build --release
+    $cargoArgs = @("build", "--release")
+    if ($env:GPAC_DIR) {
+        $cargoArgs += @("--features", "static-gpac")
+    }
+    cargo @cargoArgs
     
     if ($LASTEXITCODE -eq 0) {
         $binaryPath = "target\release\hamahiga.exe"
         $binarySize = [math]::Round((Get-Item $binaryPath).Length / 1MB, 2)
+        if (Test-Path "$ffmpegDir\bin") {
+            Copy-Item "$ffmpegDir\bin\*.dll" "target\release\" -Force
+        }
         
         Write-Host ""
         Write-Host "✅ Build successful!" -ForegroundColor Green
@@ -354,16 +252,14 @@ if (Test-Path "Cargo.toml") {
     exit 1
 }
 
-# Step 10: Verify installations
+# Step 7: Verify the build toolchain
 Write-Host ""
-Write-Host "Step 10: Verifying setup..." -ForegroundColor Yellow
+Write-Host "Step 7: Verifying setup..." -ForegroundColor Yellow
 
 $checks = @(
     @{ Name = "Rust"; Cmd = "rustc"; Args = "--version" },
     @{ Name = "Cargo"; Cmd = "cargo"; Args = "--version" },
-    @{ Name = "LLVM"; Cmd = "clang"; Args = "--version" },
-    @{ Name = "FFmpeg"; Cmd = "ffmpeg"; Args = "-version" },
-    @{ Name = "MP4Box"; Cmd = "MP4Box"; Args = "-version" }
+    @{ Name = "LLVM"; Cmd = "clang"; Args = "--version" }
 )
 
 foreach ($check in $checks) {
@@ -383,7 +279,7 @@ Write-Host "📦 Package Manager Used: $packageManager" -ForegroundColor Cyan
 Write-Host "📚 Library Location: $libDir" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "💡 Notes:" -ForegroundColor Cyan
-Write-Host "   - Binary is fully static; no runtime DLLs needed" -ForegroundColor Gray
-Write-Host "   - Can distribute single .exe file independently" -ForegroundColor Gray
+Write-Host "   - No ffmpeg.exe or MP4Box.exe is required at runtime" -ForegroundColor Gray
+Write-Host "   - FFmpeg DLLs are copied beside the dynamically linked executable" -ForegroundColor Gray
 Write-Host "   - Restart terminal to ensure all PATH updates" -ForegroundColor Gray
 Write-Host ""
