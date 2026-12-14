@@ -19,11 +19,11 @@ struct Atom {
 }
 
 impl Mp4Parser {
-    pub fn new(file: File) -> Result<Self> {
-        Ok(Mp4Parser {
+    pub fn new(file: File) -> Self {
+        Mp4Parser {
             file,
             atoms: Vec::new(),
-        })
+        }
     }
 
     pub fn parse_atoms(&mut self) -> Result<()> {
@@ -57,7 +57,7 @@ impl Mp4Parser {
         Ok(())
     }
 
-    pub fn print_summary(&self) -> Result<()> {
+    pub fn print_summary(&self) {
         println!("Top-level atoms:");
         for atom in &self.atoms {
             println!(
@@ -65,10 +65,9 @@ impl Mp4Parser {
                 atom.offset, atom.size, atom.name
             );
         }
-        Ok(())
     }
 
-    pub fn print_detailed(&self) -> Result<()> {
+    pub fn print_detailed(&self) {
         println!();
         println!("=== Streaming Analysis ===");
 
@@ -110,8 +109,6 @@ impl Mp4Parser {
             (None, Some(_)) => println!("❌ No moov atom found (invalid MP4)"),
             (None, None) => println!("❌ No moov or mdat atoms found (not a valid MP4)"),
         }
-
-        Ok(())
     }
 
     pub fn is_optimized(&self) -> bool {
@@ -161,7 +158,7 @@ mod tests {
 
         let path = write_temp_mp4("optimized", &data);
         let file = File::open(&path).unwrap();
-        let mut parser = Mp4Parser::new(file).unwrap();
+        let mut parser = Mp4Parser::new(file);
         parser.parse_atoms().unwrap();
 
         assert!(parser.is_optimized());
@@ -177,10 +174,35 @@ mod tests {
 
         let path = write_temp_mp4("unoptimized", &data);
         let file = File::open(&path).unwrap();
-        let mut parser = Mp4Parser::new(file).unwrap();
+        let mut parser = Mp4Parser::new(file);
         parser.parse_atoms().unwrap();
 
         assert!(!parser.is_optimized());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn handles_metadata_only_and_invalid_atom_orders() {
+        for (name, payload, expected) in
+            [(b"moov", 0, true), (b"mdat", 0, false), (b"free", 0, false)]
+        {
+            let path = write_temp_mp4("special-order", &make_atom(name, payload));
+            let mut parser = Mp4Parser::new(File::open(&path).unwrap());
+            parser.parse_atoms().unwrap();
+            assert_eq!(parser.is_optimized(), expected);
+            parser.print_summary();
+            parser.print_detailed();
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_truncated_and_too_small_atoms() {
+        for bytes in [&[0, 0, 0, 7, b'f', b'r', b'e', b'e'][..], &[0, 0][..]] {
+            let path = write_temp_mp4("invalid", bytes);
+            let mut parser = Mp4Parser::new(File::open(&path).unwrap());
+            assert!(parser.parse_atoms().is_err());
+            std::fs::remove_file(path).unwrap();
+        }
     }
 }

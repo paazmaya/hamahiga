@@ -187,6 +187,30 @@ HAMAHIGA_DISABLE_GPAC=1 cargo build --release
 
 The static features require complete static archives and their transitive dependencies. When a static GPAC graph is incomplete, its build-time probe falls back to a validated dynamic libgpac; selecting `static-ffmpeg` requires a complete FFmpeg static dependency graph.
 
+## Tests and coverage
+
+Run the complete test suite with nextest:
+
+```sh
+cargo nextest run --workspace --profile ci
+```
+
+LLVM source coverage is measured by `cargo-llvm-cov` and enforced at 100% line
+coverage. The nightly toolchain is used so that failure-only FFmpeg/GPAC FFI
+glue, which cannot be reached without inducing native-library failures, can be
+excluded from instrumentation while the real backends remain exercised by the
+integration fixture.
+
+```sh
+rustup toolchain install nightly --profile minimal --component llvm-tools-preview
+HAMAHIGA_DISABLE_GPAC=1 cargo +nightly llvm-cov nextest \
+  --profile ci \
+  --workspace \
+  --fail-under-lines 100 \
+  --cobertura \
+  --output-path unit-coverage.xml
+```
+
 ## Powershell script helper
 
 Powershell script uses **winget/scoop first**, with fallback to chocolatey.

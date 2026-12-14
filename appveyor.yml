@@ -1,14 +1,29 @@
-version: 1.0.{build}
-image: Visual Studio 2022
+# https://www.appveyor.com/docs/appveyor-yml/
 
-platform: x64
-configuration: Release
+image:
+  - Visual Studio 2022
 
-skip_tags: true
+branches:
+  only:
+    - main
+    - /v\d+\.\d+\.\d+/
+
+skip_branch_with_pr: true
+
+skip_commits:
+  files:
+    - "*.md"
+    - "LICENSE*"
+    - ".github/*"
+
+version: "{build}-{branch}"
 
 environment:
-  RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: 1
   HAMAHIGA_DISABLE_GPAC: "1"
   LIBCLANG_PATH: C:\Program Files\LLVM\bin
   FFMPEG_RELEASE_TAG: autobuild-2026-02-28-12-59
@@ -16,18 +31,37 @@ environment:
   FFMPEG_SHA256: e7b1087c310cf8b91f5467b8ada6d7e47ce26f2777efa2317c7cc271087e5100
   FFMPEG_DIR: C:\ffmpeg\ffmpeg-n8.0.1-66-g27b8d1a017-win64-lgpl-shared-8.0
 
+init:
+  - git config --global core.longpaths true
+
+clone_depth: 1
+
 cache:
-  - C:\Users\appveyor\.cargo\registry -> Cargo.lock
-  - C:\Users\appveyor\.cargo\git -> Cargo.lock
+  - '%USERPROFILE%\.cargo\registry\cache -> Cargo.lock'
 
 install:
   - ps: |
-      $ErrorActionPreference = 'Stop'
-      Set-StrictMode -Version Latest
-
-      rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
-      rustup default $env:RUSTUP_TOOLCHAIN
-      choco install llvm --yes --no-progress
+      $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+      $env:PATH = "$cargoBin;$env:PATH"
+      if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+        Invoke-WebRequest https://static.rust-lang.org/rustup/archive/1.29.0/x86_64-pc-windows-msvc/rustup-init.exe -OutFile rustup-init.exe
+        if ((Get-FileHash rustup-init.exe -Algorithm SHA256).Hash -ne "86478e53f769379d7f0ebfa7c9aa97cb76ca92233f79aa2cc0dbee2efaac73c7") {
+          throw "rustup-init SHA256 mismatch"
+        }
+        .\rustup-init.exe -y --default-host x86_64-pc-windows-msvc
+        Remove-Item rustup-init.exe
+      }
+  - set PATH=%USERPROFILE%\.cargo\bin;%PATH%
+  - rustup show
+  - rustc -V
+  - cargo -V
+  - ps: |
+      if (-not (Test-Path "$env:LIBCLANG_PATH\libclang.dll")) {
+        choco install llvm --yes --no-progress
+        if ($LASTEXITCODE -ne 0) {
+          throw "LLVM installation failed"
+        }
+      }
 
       $archivePath = Join-Path $env:TEMP $env:FFMPEG_ARCHIVE
       $ffmpegUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$env:FFMPEG_RELEASE_TAG/$env:FFMPEG_ARCHIVE"
@@ -48,45 +82,56 @@ install:
       if ($version -notmatch 'ffmpeg version n?8\.0') {
         throw "Expected FFmpeg 8.0, found: $version"
       }
+  - cargo fetch --locked
 
-build_script:
-  - ps: |
-      $ErrorActionPreference = 'Stop'
-      $env:Path = "$env:FFMPEG_DIR\bin;$env:LIBCLANG_PATH;$env:Path"
-      rustc -Vv
-      cargo build --release --locked
+build: off
 
 test_script:
   - ps: |
       $ErrorActionPreference = 'Stop'
-      $env:Path = "$env:FFMPEG_DIR\bin;$env:LIBCLANG_PATH;$env:Path"
-      cargo test --release --locked
+      $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:FFMPEG_DIR\bin;$env:LIBCLANG_PATH;$env:PATH"
+      $tag = $env:APPVEYOR_REPO_TAG -eq "true"
+      $profile = if ($tag) { "release" } else { "debug" }
 
-after_test:
-  - ps: |
-      $ErrorActionPreference = 'Stop'
+      cargo --config "profile.dev.package.'*'.opt-level=0" test --locked --jobs 2 -- --test-threads=1
+      if ($LASTEXITCODE -ne 0) {
+        throw "Windows tests failed"
+      }
+
+      if ($tag) {
+        cargo build --release --locked
+      } else {
+        cargo build --locked
+      }
+      if ($LASTEXITCODE -ne 0) {
+        throw "Windows build failed"
+      }
+
+      $targetDir = "target\$profile"
+      Copy-Item "$env:FFMPEG_DIR\bin\*.dll" $targetDir -Force
       $outputFile = Join-Path $env:TEMP 'hamahiga-appveyor-ffmpeg8.mp4'
       Remove-Item $outputFile -Force -ErrorAction SilentlyContinue
 
-      Copy-Item "$env:FFMPEG_DIR\bin\*.dll" .\target\release\ -Force
-      $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-
-      & .\target\release\hamahiga.exe optimize `
-        .\tests\fixtures\unoptimized.mp4 `
+      $originalPath = $env:PATH
+      $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+      $analysis = (& "$targetDir\hamahiga.exe" optimize `
+        tests\fixtures\unoptimized.mp4 `
         --output $outputFile `
         --use-ffmpeg `
-        --verbose
+        --verbose 2>&1) -join "`n"
       if ($LASTEXITCODE -ne 0) {
-        throw "hamahiga failed with exit code $LASTEXITCODE"
+        throw "FFmpeg 8 optimization failed`n$analysis"
       }
 
-      $analysis = (& .\target\release\hamahiga.exe analyze $outputFile 2>&1) -join "`n"
+      $analysis += "`n" + ((& "$targetDir\hamahiga.exe" analyze $outputFile 2>&1) -join "`n")
       if ($LASTEXITCODE -ne 0 -or $analysis -notmatch 'Optimized for streaming: moov before mdat') {
-        throw "The FFmpeg 8 optimized output did not contain moov before mdat.`n$analysis"
+        throw "The FFmpeg 8 output did not contain moov before mdat`n$analysis"
       }
+      $env:PATH = $originalPath
+
+      New-Item -ItemType Directory -Path dist -Force | Out-Null
+      Copy-Item "$targetDir\hamahiga.exe", "$targetDir\*.dll", LICENSE, README.md dist
 
 artifacts:
-  - path: target\release\hamahiga.exe
+  - path: dist\*
     name: hamahiga-windows-ffmpeg8
-  - path: target\release\*.dll
-    name: hamahiga-windows-ffmpeg8-dlls

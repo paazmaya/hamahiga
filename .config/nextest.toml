@@ -1,0 +1,8 @@
+[profile.default]
+fail-fast = false
+
+[profile.ci]
+fail-fast = false
+retries = 0
+status-level = "fail"
+final-status-level = "fail"

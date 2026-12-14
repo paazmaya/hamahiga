@@ -43,6 +43,10 @@ jobs:
         # Ensure that the following steps are using the stable toolchain
         run: rustup default stable
 
+      # Cache Cargo dependencies, https://github.com/chainguard-actions/Swatinem-rust-cache
+      - name: Rust Cache
+        uses: chainguard-actions/Swatinem-rust-cache@b83da835517599f3f42d100dde7195b7edfb9e30 # v2.9.3
+
       - name: Install FFmpeg build dependencies
         run: |
           sudo apt-get update
@@ -53,7 +57,33 @@ jobs:
             libavutil-dev \
             pkg-config
 
+      # https://github.com/cargo-bins/cargo-binstall
+      - name: Install binary installation tool for cargo
+        uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
+        with:
+          version: "1.29.0"
+      - name: Install clippy and LLVM tools
+        run: |
+          rustup component add clippy
+          rustup toolchain install nightly --profile minimal --component llvm-tools-preview
+
       - name: Build and print help
         run: |
           cargo build --locked
           target/debug/hamahiga --help
+
+      - name: Install testing tools
+        run: cargo binstall --no-confirm --locked cargo-nextest@0.9.152 cargo-llvm-cov@0.9.2
+
+      - name: Run tests and generate coverage report
+        # Nightly is required only for coverage(off) on native failure-only FFI glue.
+        run: >-
+          cargo +nightly llvm-cov nextest
+          --profile ci --locked --workspace
+          --cobertura --output-path cobertura.xml
+      - name: SonarQube Scan
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: chainguard-actions/SonarSource-sonarqube-scan-action@7679b899bacfd5bfaf28b1b7207f9097343e5499 # v8.5.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # Needed to get PR information, if any
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

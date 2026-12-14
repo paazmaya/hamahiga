@@ -6,6 +6,8 @@ use std::process::Command;
 
 fn emit_check_cfg() {
     println!("cargo:rustc-check-cfg=cfg(has_libgpac)");
+    println!("cargo:rustc-check-cfg=cfg(coverage)");
+    println!("cargo:rustc-check-cfg=cfg(coverage_nightly)");
 }
 
 fn prefer_static_gpac() -> bool {

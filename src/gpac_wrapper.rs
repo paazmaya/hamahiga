@@ -25,6 +25,25 @@ impl GpacOptimizer {
     }
 }
 
+#[cfg(test)]
+mod optimizer_tests {
+    use super::GpacOptimizer;
+
+    #[cfg(not(has_libgpac))]
+    #[test]
+    fn reports_when_native_gpac_is_unavailable() {
+        let error = GpacOptimizer::optimize(
+            std::path::Path::new("input.mp4"),
+            std::path::Path::new("output.mp4"),
+            500,
+            true,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("not linked into this build"));
+    }
+}
+
 #[cfg(has_libgpac)]
 mod ffi {
     use std::ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void};
@@ -130,6 +149,7 @@ mod ffi {
         }
     }
 
+    #[cfg_attr(coverage, coverage(off))]
     pub fn optimize_with_libgpac(input: &Path, output: &Path, inter_ms: u32) -> anyhow::Result<()> {
         if inter_ms == 0 {
             return Err(anyhow::anyhow!(

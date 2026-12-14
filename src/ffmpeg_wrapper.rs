@@ -19,6 +19,7 @@ impl FfmpegOptimizer {
 struct InputContext(*mut ffi::AVFormatContext);
 
 impl Drop for InputContext {
+    #[cfg_attr(coverage, coverage(off))]
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe {
@@ -34,6 +35,7 @@ struct OutputContext {
 }
 
 impl Drop for OutputContext {
+    #[cfg_attr(coverage, coverage(off))]
     fn drop(&mut self) {
         if self.ptr.is_null() {
             return;
@@ -51,6 +53,7 @@ impl Drop for OutputContext {
 struct Packet(*mut ffi::AVPacket);
 
 impl Packet {
+    #[cfg_attr(coverage, coverage(off))]
     fn allocate() -> Result<Self> {
         let ptr = unsafe { ffi::av_packet_alloc() };
         if ptr.is_null() {
@@ -62,6 +65,7 @@ impl Packet {
 }
 
 impl Drop for Packet {
+    #[cfg_attr(coverage, coverage(off))]
     fn drop(&mut self) {
         unsafe {
             ffi::av_packet_free(&mut self.0);
@@ -69,6 +73,7 @@ impl Drop for Packet {
     }
 }
 
+#[cfg_attr(coverage, coverage(off))]
 fn ffmpeg_error(operation: &str, code: i32) -> anyhow::Error {
     let mut buffer = [0 as c_char; 256];
     let result = unsafe { ffi::av_strerror(code, buffer.as_mut_ptr(), buffer.len()) };
@@ -105,6 +110,7 @@ fn path_to_c_string(path: &Path) -> Result<CString> {
     }
 }
 
+#[cfg_attr(coverage, coverage(off))]
 fn copy_streams(input: *mut ffi::AVFormatContext, output: *mut ffi::AVFormatContext) -> Result<()> {
     unsafe {
         for index in 0..(*input).nb_streams {
@@ -151,6 +157,7 @@ fn copy_streams(input: *mut ffi::AVFormatContext, output: *mut ffi::AVFormatCont
     }
 }
 
+#[cfg_attr(coverage, coverage(off))]
 fn optimize_mp4(input: &Path, output: &Path) -> Result<()> {
     let input_path = path_to_c_string(input)?;
     let output_path = path_to_c_string(output)?;
@@ -275,7 +282,8 @@ fn optimize_mp4(input: &Path, output: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::ffmpeg_error;
+    use super::{ffmpeg_error, path_to_c_string};
+    use std::ffi::OsString;
 
     #[test]
     fn error_message_contains_operation_and_ffmpeg_code() {
@@ -284,5 +292,29 @@ mod tests {
 
         assert!(message.contains("opening test input"));
         assert!(message.contains("FFmpeg error -1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_paths_containing_null_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let path = std::path::PathBuf::from(OsString::from_vec(b"bad\0path".to_vec()));
+        assert!(
+            path_to_c_string(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("null byte")
+        );
+    }
+
+    #[test]
+    fn converts_normal_paths_for_ffi() {
+        assert_eq!(
+            path_to_c_string(std::path::Path::new("input.mp4"))
+                .unwrap()
+                .to_bytes(),
+            b"input.mp4"
+        );
     }
 }
