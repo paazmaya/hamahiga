@@ -1,0 +1,92 @@
+version: 1.0.{build}
+image: Visual Studio 2022
+
+platform: x64
+configuration: Release
+
+skip_tags: true
+
+environment:
+  RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+  CARGO_TERM_COLOR: always
+  HAMAHIGA_DISABLE_GPAC: "1"
+  LIBCLANG_PATH: C:\Program Files\LLVM\bin
+  FFMPEG_RELEASE_TAG: autobuild-2026-02-28-12-59
+  FFMPEG_ARCHIVE: ffmpeg-n8.0.1-66-g27b8d1a017-win64-lgpl-shared-8.0.zip
+  FFMPEG_SHA256: e7b1087c310cf8b91f5467b8ada6d7e47ce26f2777efa2317c7cc271087e5100
+  FFMPEG_DIR: C:\ffmpeg\ffmpeg-n8.0.1-66-g27b8d1a017-win64-lgpl-shared-8.0
+
+cache:
+  - C:\Users\appveyor\.cargo\registry -> Cargo.lock
+  - C:\Users\appveyor\.cargo\git -> Cargo.lock
+
+install:
+  - ps: |
+      $ErrorActionPreference = 'Stop'
+      Set-StrictMode -Version Latest
+
+      rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      rustup default $env:RUSTUP_TOOLCHAIN
+      choco install llvm --yes --no-progress
+
+      $archivePath = Join-Path $env:TEMP $env:FFMPEG_ARCHIVE
+      $ffmpegUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$env:FFMPEG_RELEASE_TAG/$env:FFMPEG_ARCHIVE"
+      Invoke-WebRequest -Uri $ffmpegUrl -OutFile $archivePath -UseBasicParsing
+
+      $actualHash = (Get-FileHash $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($actualHash -ne $env:FFMPEG_SHA256.ToLowerInvariant()) {
+        throw "FFmpeg checksum mismatch: expected $env:FFMPEG_SHA256, got $actualHash"
+      }
+
+      New-Item -ItemType Directory -Path C:\ffmpeg -Force | Out-Null
+      Expand-Archive -Path $archivePath -DestinationPath C:\ffmpeg -Force
+      if (-not (Test-Path "$env:FFMPEG_DIR\include\libavformat\avformat.h")) {
+        throw "FFmpeg development headers were not found below $env:FFMPEG_DIR"
+      }
+
+      $version = & "$env:FFMPEG_DIR\bin\ffmpeg.exe" -version 2>&1 | Select-Object -First 1
+      if ($version -notmatch 'ffmpeg version n?8\.0') {
+        throw "Expected FFmpeg 8.0, found: $version"
+      }
+
+build_script:
+  - ps: |
+      $ErrorActionPreference = 'Stop'
+      $env:Path = "$env:FFMPEG_DIR\bin;$env:LIBCLANG_PATH;$env:Path"
+      rustc -Vv
+      cargo build --release --locked
+
+test_script:
+  - ps: |
+      $ErrorActionPreference = 'Stop'
+      $env:Path = "$env:FFMPEG_DIR\bin;$env:LIBCLANG_PATH;$env:Path"
+      cargo test --release --locked
+
+after_test:
+  - ps: |
+      $ErrorActionPreference = 'Stop'
+      $outputFile = Join-Path $env:TEMP 'hamahiga-appveyor-ffmpeg8.mp4'
+      Remove-Item $outputFile -Force -ErrorAction SilentlyContinue
+
+      Copy-Item "$env:FFMPEG_DIR\bin\*.dll" .\target\release\ -Force
+      $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+
+      & .\target\release\hamahiga.exe optimize `
+        .\tests\fixtures\unoptimized.mp4 `
+        --output $outputFile `
+        --use-ffmpeg `
+        --verbose
+      if ($LASTEXITCODE -ne 0) {
+        throw "hamahiga failed with exit code $LASTEXITCODE"
+      }
+
+      $analysis = (& .\target\release\hamahiga.exe analyze $outputFile 2>&1) -join "`n"
+      if ($LASTEXITCODE -ne 0 -or $analysis -notmatch 'Optimized for streaming: moov before mdat') {
+        throw "The FFmpeg 8 optimized output did not contain moov before mdat.`n$analysis"
+      }
+
+artifacts:
+  - path: target\release\hamahiga.exe
+    name: hamahiga-windows-ffmpeg8
+  - path: target\release\*.dll
+    name: hamahiga-windows-ffmpeg8-dlls

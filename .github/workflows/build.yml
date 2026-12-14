@@ -1,0 +1,59 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      CARGO_BUILD_JOBS: "2"
+      HAMAHIGA_DISABLE_GPAC: "1"
+
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        # https://github.com/step-security/harden-runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout code
+        # https://github.com/chainguard-actions/actions-checkout
+        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+        with:
+          fetch-depth: 0
+          lfs: true
+          persist-credentials: false
+
+      - name: Pull LFS data
+        # Checkout will only fetch the data but will not expand the files
+        run: git lfs pull
+
+      - name: Use stable Rust
+        # Ensure that the following steps are using the stable toolchain
+        run: rustup default stable
+
+      - name: Install FFmpeg build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang \
+            libavcodec-dev \
+            libavformat-dev \
+            libavutil-dev \
+            pkg-config
+
+      - name: Build and print help
+        run: |
+          cargo build --locked
+          target/debug/hamahiga --help
