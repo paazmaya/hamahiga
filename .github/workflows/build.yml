@@ -15,6 +15,9 @@ jobs:
   build:
     # https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md
     runs-on: ubuntu-26.04
+    container:
+      image: cgr.dev/chainguard/rust@sha256:536da85dabee2d92a833cf775a0e1caa165b7044d8b719d0a7d354d8f6adcd90
+      options: --user 0
     timeout-minutes: 10
     env:
       CARGO_BUILD_JOBS: "2"
@@ -39,23 +42,23 @@ jobs:
         # Checkout will only fetch the data but will not expand the files
         run: git lfs pull
 
-      - name: Use stable Rust
-        # Ensure that the following steps are using the stable toolchain
-        run: rustup default stable
+      - name: Use pinned Rust
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal
+          rustup default 1.92.0
 
       # Cache Cargo dependencies, https://github.com/chainguard-actions/Swatinem-rust-cache
       - name: Rust Cache
         uses: chainguard-actions/Swatinem-rust-cache@b83da835517599f3f42d100dde7195b7edfb9e30 # v2.9.3
 
-      - name: Install FFmpeg build dependencies
+      - name: Install locked native build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends \
-            clang \
-            libavcodec-dev \
-            libavformat-dev \
-            libavutil-dev \
-            pkg-config
+          set -- $(tr '\n' ' ' < .wolfi-packages.lock)
+          apk add --no-cache "$@"
+          for package in "$@"; do
+            installed="${package%=*}-${package#*=}"
+            apk info -v | grep -Fx "${installed}" >/dev/null
+          done
 
       # https://github.com/cargo-bins/cargo-binstall
       - name: Install binary installation tool for cargo
@@ -65,7 +68,9 @@ jobs:
       - name: Install clippy and LLVM tools
         run: |
           rustup component add clippy
-          rustup toolchain install nightly --profile minimal --component llvm-tools-preview
+          rustup toolchain install nightly-2026-12-01 \
+            --profile minimal \
+            --component llvm-tools-preview
 
       - name: Build and print help
         run: |
@@ -78,11 +83,10 @@ jobs:
       - name: Run tests and generate coverage report
         # Nightly is required only for coverage(off) on native failure-only FFI glue.
         run: >-
-          cargo +nightly llvm-cov nextest
+          cargo +nightly-2026-12-01 llvm-cov nextest
           --profile ci --locked --workspace
           --cobertura --output-path cobertura.xml
       - name: SonarQube Scan
-        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         uses: chainguard-actions/SonarSource-sonarqube-scan-action@7679b899bacfd5bfaf28b1b7207f9097343e5499 # v8.5.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # Needed to get PR information, if any

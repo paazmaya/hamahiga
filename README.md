@@ -20,7 +20,7 @@ A command-line tool that analyzes and optimizes MP4/MOV files for progressive st
    - Falls back from GPAC to FFmpeg in-process
    - Never invokes `MP4Box`, `ffmpeg`, or another media CLI
    - Verifies optimization after completion
-   - Skips already-optimized files
+   - Copies already-optimized files without re-encoding
 
 ## Quick Start
 
@@ -35,6 +35,21 @@ hamahiga analyze video.mp4
 ```sh
 hamahiga optimize video.mp4 -o output.mp4
 ```
+
+The output must not already exist. To replace an existing file after reviewing it,
+pass `--force`:
+
+```sh
+hamahiga optimize video.mp4 -o output.mp4 --force
+```
+
+Optimization always writes to a uniquely created sibling file and only exposes
+the final output after the result has been parsed and verified. A failed
+optimization leaves the input and any previous destination unchanged. Input
+and output paths that identify the same file (including symlinks and hard links)
+are always rejected, even with `--force`. The output directory must not grant
+directory-write/delete-child access to another principal; standard sticky
+temporary directories are accepted.
 
 **Force FFmpeg (default tries GPAC first):**
 
@@ -64,7 +79,8 @@ This tool automatically detects and fixes non-streaming MP4 files by moving the 
 - ⚡ **Optimize**: Automatically relocate moov atom for progressive streaming
 - 🛠️ **Multiple native backends**: Uses libgpac or FFmpeg libraries with in-process fallback
 - 📊 **Detailed reports**: Shows file structure, atom positions, and optimization status
-- 🎯 **Smart detection**: Skips already-optimized files
+- 🎯 **Smart detection**: Copies already-optimized files without re-encoding
+- 🛡️ **No accidental overwrite**: Refuses existing outputs unless `--force` is set
 
 ## Installation & Setup
 
@@ -100,40 +116,44 @@ cargo build --release
 
 ### Building a Debian (`.deb`) Package via Docker
 
-To build a Linux release binary and `.deb` package inside Docker using Chainguard's Wolfi-based [`cgr.dev/chainguard/rust:latest-dev`](https://images.chainguard.dev/directory/image/rust/overview) image:
+The Docker build uses a checked-in Chainguard image digest and exact direct
+package versions from `.wolfi-packages.lock`:
 
 ```sh
 ./build-deb-docker.sh
 ```
 
-The resulting `.deb` package is written to `target/debian/hamahiga_<version>_<arch>.deb`.
+The source tree is mounted read-only; only `target/debian` is writable. The
+script uses locked Cargo resolution, writes the `.deb` beside a contents listing
+and SHA-256 file, and verifies package metadata after building. The resolved
+transitive native package graph is written to `target/debian/native-packages.lock`
+for release auditing. Mutable image tags and unversioned direct APK entries are
+not accepted.
 
 ### Windows
 
 #### MSVC Toolchain
 
-1. **Install LLVM** (required by `bindgen` / `clang-sys`) and **FFmpeg shared build** (complete with `include` and `lib`):
+1. **Run the setup helper** from the repository root:
 
    ```powershell
-   winget install LLVM.LLVM
-   winget install BtbN.FFmpeg.LGPL.Shared.8.0
+   .\windows-setup.ps1
    ```
 
-2. **Configure environment variables**:
-   - Add LLVM's `bin` directory to `PATH` or set `LIBCLANG_PATH`:
-     ```powershell
-     $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-     ```
-   - Set `FFMPEG_DIR` to the FFmpeg directory containing `include` and `lib`:
-     ```powershell
-     $env:FFMPEG_DIR = 'C:\path\to\ffmpeg-shared'
-     ```
-   - Add FFmpeg's `bin` directory to `PATH` or place its DLLs beside `hamahiga.exe`.
+   It uses an already-installed `winget`, Scoop, or Chocolatey client. It does
+   not download and execute a package-manager bootstrap, does not change the
+   PowerShell execution policy, and is not globally Administrator-only. The
+   FFmpeg archive is pinned to an immutable release asset and verified by
+   SHA-256 before extraction.
 
-3. **Build and run the project**:
+2. **Optionally enable GPAC** by setting `GPAC_DIR` to a separately provisioned,
+   trusted development tree before running the helper. The script intentionally
+   does not fetch mutable GPAC release assets.
+
+3. **Run the project**:
 
    ```powershell
-   cargo build --release
+   cargo build --release --locked
    .\target\release\hamahiga.exe analyze video.mp4
    .\target\release\hamahiga.exe optimize video.mp4 -o output.mp4
    ```
@@ -202,8 +222,8 @@ excluded from instrumentation while the real backends remain exercised by the
 integration fixture.
 
 ```sh
-rustup toolchain install nightly --profile minimal --component llvm-tools-preview
-HAMAHIGA_DISABLE_GPAC=1 cargo +nightly llvm-cov nextest \
+rustup toolchain install nightly-2026-12-01 --profile minimal --component llvm-tools-preview
+HAMAHIGA_DISABLE_GPAC=1 cargo +nightly-2026-12-01 llvm-cov nextest \
   --profile ci \
   --workspace \
   --fail-under-lines 100 \
@@ -213,12 +233,12 @@ HAMAHIGA_DISABLE_GPAC=1 cargo +nightly llvm-cov nextest \
 
 ## Powershell script helper
 
-Powershell script uses **winget/scoop first**, with fallback to chocolatey.
+The PowerShell script uses an existing **winget/Scoop/Chocolatey** client.
 
 **Package Manager Detection:**
 
 - Auto-detects winget → scoop → choco (in preference order)
-- Installs scoop if nothing found
+- Fails with manual installation guidance if no package manager is installed
 - Winget is default on Windows 11+
 
 **Installation comparison:**
@@ -235,19 +255,31 @@ Powershell script uses **winget/scoop first**, with fallback to chocolatey.
 # Just run the script
 .\windows-setup.ps1
 
-# Locates or downloads native FFmpeg/GPAC development libraries
+# Downloads one pinned, checksummed FFmpeg development archive
+# Uses GPAC only when GPAC_DIR already identifies a trusted installation
 # Auto-detects best package manager
-# Builds binary
+# Builds with --locked
 ```
 
 **Advantages:**
 
-- ✅ No admin needed for scoop (user-level install)
+- ✅ Does not execute a remote package-manager bootstrap
+- ✅ Verifies the FFmpeg SHA-256 and archive layout before use
 - ✅ Faster than Chocolatey
 - ✅ Modern package managers on Windows
 - ✅ Interactive prompts for native library support
 - ✅ Selectable static or dynamic native linkage
 - ✅ No FFmpeg or MP4Box executable required at runtime
+
+## CI and release diagnostics
+
+GitHub Actions and AppVeyor retain command output, native error codes, and
+backtraces needed to diagnose failures, while checks use locked dependencies and
+least-privilege repository access. Release workflows list artifact contents and
+hashes without printing environment variables. Platform-level secret storage,
+masking, retention periods, and AppVeyor project variables must still be reviewed
+in each CI provider's project settings; those settings are not represented in
+this repository.
 
 ## License
 

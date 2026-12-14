@@ -1,16 +1,15 @@
 #!/usr/bin/env sh
-# ============================================================================
-# build-deb-docker.sh - Build Debian (.deb) package inside Docker
-# Uses Chainguard Wolfi-based Rust image: cgr.dev/chainguard/rust:latest-dev
-# Reference: https://images.chainguard.dev/directory/image/rust/overview
-# ============================================================================
+# Build the Debian package using an immutable, caller-selected container image.
 
 set -eu
 
-IMAGE="${CHAINGUARD_RUST_IMAGE:-cgr.dev/chainguard/rust:latest-dev}"
+CHAINGUARD_RUST_IMAGE="cgr.dev/chainguard/rust@sha256:536da85dabee2d92a833cf775a0e1caa165b7044d8b719d0a7d354d8f6adcd90"
+
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+OUTPUT_DIR="${PROJECT_DIR}/target/debian"
 HOST_UID="$(id -u)"
 HOST_GID="$(id -g)"
+APK_BUILD_DEPS="$(tr '\n' ' ' < "${PROJECT_DIR}/.wolfi-packages.lock")"
 
 if ! command -v docker >/dev/null 2>&1; then
     echo "Error: docker CLI is not installed or not in PATH." >&2
@@ -22,32 +21,31 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "=== Building hamahiga Debian package using ${IMAGE} ==="
+mkdir -p "${OUTPUT_DIR}"
+echo "=== Building hamahiga Debian package using ${CHAINGUARD_RUST_IMAGE} ==="
 
-# Note: cgr.dev/chainguard/rust:latest-dev defaults to USER 65532 (nonroot)
-# and ENTRYPOINT ["/usr/bin/rustc"], so we override both to install Wolfi
-# dependencies via apk and run the build script.
 docker run --rm \
     --user root \
     --entrypoint /bin/sh \
     -e HOST_UID="${HOST_UID}" \
     -e HOST_GID="${HOST_GID}" \
-    -v "${PROJECT_DIR}:/work" \
+    -e APK_BUILD_DEPS="${APK_BUILD_DEPS}" \
+    --mount "type=bind,src=${PROJECT_DIR},dst=/work,readonly" \
+    --mount "type=bind,src=${OUTPUT_DIR},dst=/output" \
     -w /work \
-    "${IMAGE}" -euc '
-        echo "--> Installing build and packaging dependencies via apk..."
-        apk update
-        apk add --no-cache \
-            build-base \
-            clang \
-            ffmpeg-dev \
-            pkgconf \
-            dpkg \
-            xz
-
-        if apk info -e gpac-dev >/dev/null 2>&1 || apk search -q gpac-dev | grep -q "^gpac-dev$"; then
-            apk add --no-cache gpac-dev
-        fi
+    "${CHAINGUARD_RUST_IMAGE}" -euc '
+        echo "--> Installing the locked native dependency graph via apk..."
+        # Intentional word splitting: this value comes from the checked-in lockfile.
+        set -- ${APK_BUILD_DEPS}
+        apk add --no-cache "$@"
+        for package in "$@"; do
+            installed="${package%=*}-${package#*=}"
+            if ! apk info -v | grep -Fx "${installed}" >/dev/null; then
+                echo "Installed package does not match lock entry: ${package}" >&2
+                exit 1
+            fi
+        done
+        apk info -v | sort > /output/native-packages.lock
 
         echo "--> Configuring Linux build environment..."
         unset FFMPEG_DIR || true
@@ -61,11 +59,9 @@ docker run --rm \
         cargo --version
         pkg-config --modversion libavformat libavcodec libavutil libswscale
 
-        echo "--> Building release binary with preferred static native libraries..."
-        cargo build --release --features static-native
-
-        echo "--> Running unit tests..."
-        cargo test --release
+        echo "--> Building release binary with locked dependencies..."
+        cargo build --release --locked --features static-native
+        cargo test --release --locked
 
         PKG_NAME="$(sed -n '\''s/^name = "\(.*\)"/\1/p'\'' Cargo.toml | head -n 1)"
         PKG_VERSION="$(sed -n '\''s/^version = "\(.*\)"/\1/p'\'' Cargo.toml | head -n 1)"
@@ -74,8 +70,8 @@ docker run --rm \
         PKG_MAINTAINER="$(sed -n '\''s/^maintainer = "\(.*\)"/\1/p'\'' Cargo.toml | head -n 1)"
         DEB_ARCH="$(dpkg --print-architecture)"
 
-        STAGE_DIR="/tmp/deb-stage/${PKG_NAME}_${PKG_VERSION}_${DEB_ARCH}"
-        rm -rf "${STAGE_DIR}"
+        STAGE_DIR="$(mktemp -d "/tmp/hamahiga-deb.XXXXXX")"
+        trap '\''rm -rf "${STAGE_DIR}"'\'' EXIT
         mkdir -p \
             "${STAGE_DIR}/DEBIAN" \
             "${STAGE_DIR}/usr/bin" \
@@ -86,7 +82,6 @@ docker run --rm \
         install -m 0644 LICENSE "${STAGE_DIR}/usr/share/doc/${PKG_NAME}/copyright"
 
         INSTALLED_SIZE="$(du -sk "${STAGE_DIR}/usr" | cut -f1)"
-
         cat > "${STAGE_DIR}/DEBIAN/control" <<EOF
 Package: ${PKG_NAME}
 Version: ${PKG_VERSION}
@@ -102,18 +97,19 @@ EOF
         chmod 0755 "${STAGE_DIR}/DEBIAN"
         chmod 0644 "${STAGE_DIR}/DEBIAN/control"
 
-        OUT_DIR="/work/target/debian"
-        mkdir -p "${OUT_DIR}"
-        DEB_FILE="${OUT_DIR}/${PKG_NAME}_${PKG_VERSION}_${DEB_ARCH}.deb"
-
-        echo "--> Packaging ${DEB_FILE}..."
+        DEB_FILE="/output/${PKG_NAME}_${PKG_VERSION}_${DEB_ARCH}.deb"
+        CONTENTS_FILE="${DEB_FILE}.contents.txt"
+        HASH_FILE="${DEB_FILE}.sha256"
         dpkg-deb --root-owner-group -Zxz --build "${STAGE_DIR}" "${DEB_FILE}"
-
-        chown -R "${HOST_UID}:${HOST_GID}" "${OUT_DIR}"
-
-        echo "--> Verifying Debian package..."
         dpkg-deb --info "${DEB_FILE}"
-        dpkg-deb --contents "${DEB_FILE}"
+        dpkg-deb --contents "${DEB_FILE}" | tee "${CONTENTS_FILE}"
+        sha256sum "${DEB_FILE}" > "${HASH_FILE}"
+        chown \
+            "${HOST_UID}:${HOST_GID}" \
+            "${DEB_FILE}" \
+            "${CONTENTS_FILE}" \
+            "${HASH_FILE}" \
+            /output/native-packages.lock
     '
 
-echo "=== Done! Package written to target/debian/ ==="
+echo "=== Done! Package and verification files written to ${OUTPUT_DIR} ==="

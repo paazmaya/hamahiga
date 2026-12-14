@@ -1,285 +1,177 @@
 # MP4 Stream Optimizer - Windows Build Setup
-# PowerShell script using winget or scoop for dependency installation
-# Run as Administrator
+# Uses installed package managers and verifies all downloaded archives before use.
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
 
 Write-Host "=== MP4 Stream Optimizer - Windows Setup ===" -ForegroundColor Cyan
 Write-Host ""
 
-# Check if running as Administrator
-$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $isAdmin) {
-    Write-Host "❌ ERROR: This script must be run as Administrator" -ForegroundColor Red
-    exit 1
+$projectRoot = (Get-Location).Path
+if (-not (Test-Path (Join-Path $projectRoot "Cargo.toml"))) {
+    throw "Cargo.toml was not found. Run this script from the repository root."
 }
 
-# Step 1: Detect package manager preference
-Write-Host "Step 1: Detecting package manager..." -ForegroundColor Yellow
+function Install-WithPackageManager {
+    param(
+        [Parameter(Mandatory)]
+        [string] $PackageManager,
+        [Parameter(Mandatory)]
+        [string[]] $WingetPackages,
+        [Parameter(Mandatory)]
+        [string[]] $ScoopPackages,
+        [Parameter(Mandatory)]
+        [string[]] $ChocoPackages
+    )
 
-$hasWinget = Get-Command winget -ErrorAction SilentlyContinue
-$hasScoop = Get-Command scoop -ErrorAction SilentlyContinue
-$hasChoco = Get-Command choco -ErrorAction SilentlyContinue
-
-$packageManager = $null
-
-if ($hasWinget) {
-    Write-Host "✅ winget detected" -ForegroundColor Green
-    $packageManager = "winget"
-} elseif ($hasScoop) {
-    Write-Host "✅ scoop detected" -ForegroundColor Green
-    $packageManager = "scoop"
-} elseif ($hasChoco) {
-    Write-Host "✅ chocolatey detected" -ForegroundColor Green
-    $packageManager = "choco"
-} else {
-    Write-Host "No package manager found. Installing winget..." -ForegroundColor Yellow
-    # winget comes with Windows 11, but try to install for older versions
-    try {
-        Add-AppxPackage -RegisterByFamilyName -MainPackage
-        $packageManager = "winget"
-        Write-Host "✅ winget installed" -ForegroundColor Green
-    } catch {
-        Write-Host "Installing scoop as fallback..." -ForegroundColor Cyan
-        Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
-        iex "& {$(irm get.scoop.sh)}"
-        $packageManager = "scoop"
-        Write-Host "✅ scoop installed" -ForegroundColor Green
-    }
-}
-
-# Step 2: Install Rust
-Write-Host ""
-Write-Host "Step 2: Installing Rust..." -ForegroundColor Yellow
-
-if (Get-Command rustc -ErrorAction SilentlyContinue) {
-    Write-Host "✅ Rust already installed: $(rustc --version)" -ForegroundColor Green
-} else {
-    Write-Host "📥 Installing Rust via $packageManager..." -ForegroundColor Cyan
-    
-    switch ($packageManager) {
+    switch ($PackageManager) {
         "winget" {
-            winget install Rustlang.Rust.MSVC -e --silent
+            foreach ($package in $WingetPackages) {
+                & winget install $package --exact --accept-source-agreements --accept-package-agreements --silent
+                if ($LASTEXITCODE -ne 0) {
+                    throw "winget failed to install $package"
+                }
+            }
         }
         "scoop" {
-            scoop install rust
+            foreach ($package in $ScoopPackages) {
+                & scoop install $package
+                if ($LASTEXITCODE -ne 0) {
+                    throw "scoop failed to install $package"
+                }
+            }
         }
         "choco" {
-            choco install rust-msvc -y --no-progress
+            foreach ($package in $ChocoPackages) {
+                & choco install $package --yes --no-progress
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Chocolatey failed to install $package"
+                }
+            }
         }
     }
-    
-    # Refresh PATH
-    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-    Write-Host "✅ Rust installed" -ForegroundColor Green
 }
 
-# Step 3: Install build tools
-Write-Host ""
-Write-Host "Step 3: Installing build dependencies..." -ForegroundColor Yellow
-
-$tools = @()
-
-# LLVM/Clang
-if (Get-Command clang -ErrorAction SilentlyContinue) {
-    Write-Host "✅ LLVM/Clang already installed" -ForegroundColor Green
+Write-Host "Step 1: Detecting installed package manager..." -ForegroundColor Yellow
+$packageManager = if (Get-Command winget -ErrorAction SilentlyContinue) {
+    "winget"
+} elseif (Get-Command scoop -ErrorAction SilentlyContinue) {
+    "scoop"
+} elseif (Get-Command choco -ErrorAction SilentlyContinue) {
+    "choco"
 } else {
-    Write-Host "📥 Installing LLVM..." -ForegroundColor Cyan
-    
-    switch ($packageManager) {
-        "winget" {
-            winget install LLVM.LLVM -e --silent
-        }
-        "scoop" {
-            scoop install llvm
-        }
-        "choco" {
-            choco install llvm -y --no-progress
-        }
-    }
-    Write-Host "✅ LLVM installed" -ForegroundColor Green
+    throw "Install winget, Scoop, or Chocolatey first. The script intentionally does not execute a remotely downloaded package-manager installer."
+}
+Write-Host "Using $packageManager" -ForegroundColor Green
+
+Write-Host "Step 2: Checking Rust..." -ForegroundColor Yellow
+if (-not (Get-Command rustc -ErrorAction SilentlyContinue)) {
+    Install-WithPackageManager `
+        -PackageManager $packageManager `
+        -WingetPackages @("Rustlang.Rust.MSVC") `
+        -ScoopPackages @("rust") `
+        -ChocoPackages @("rust-msvc")
 }
 
-# pkg-config
-if (Get-Command pkg-config -ErrorAction SilentlyContinue) {
-    Write-Host "✅ pkg-config already installed" -ForegroundColor Green
-} else {
-    Write-Host "📥 Installing pkg-config..." -ForegroundColor Cyan
-    
-    switch ($packageManager) {
-        "winget" {
-            winget install pkgconfiglite.pkgconfiglite -e --silent
-        }
-        "scoop" {
-            scoop install pkg-config
-        }
-        "choco" {
-            choco install pkgconfiglite -y --no-progress
-        }
-    }
-    Write-Host "✅ pkg-config installed" -ForegroundColor Green
+Write-Host "Step 3: Checking build tools..." -ForegroundColor Yellow
+$missingWingetTools = @()
+$missingScoopTools = @()
+$missingChocoTools = @()
+if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+    $missingWingetTools += "LLVM.LLVM"
+    $missingScoopTools += "llvm"
+    $missingChocoTools += "llvm"
+}
+if (-not (Get-Command pkg-config -ErrorAction SilentlyContinue)) {
+    $missingWingetTools += "pkgconfiglite.pkgconfiglite"
+    $missingScoopTools += "pkg-config"
+    $missingChocoTools += "pkgconfiglite"
+}
+if ($missingWingetTools.Count -gt 0) {
+    Install-WithPackageManager `
+        -PackageManager $packageManager `
+        -WingetPackages $missingWingetTools `
+        -ScoopPackages $missingScoopTools `
+        -ChocoPackages $missingChocoTools
 }
 
-# Step 4: Download pre-built native libraries
-Write-Host ""
-Write-Host "Step 4: Downloading native libraries..." -ForegroundColor Yellow
+$machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+$userPath = [System.Environment]::GetEnvironmentVariable("Path", "User")
+$env:Path = "$machinePath;$userPath;$env:Path"
 
-$libDir = "$env:USERPROFILE\.cargo\mp4-libs"
+Write-Host "Step 4: Installing a verified FFmpeg development build..." -ForegroundColor Yellow
+$libDir = Join-Path $env:USERPROFILE ".cargo\mp4-libs"
+$ffmpegDir = Join-Path $libDir "ffmpeg"
+$ffmpegReleaseTag = "autobuild-2026-02-28-12-59"
+$ffmpegArchive = "ffmpeg-n8.0.1-66-g27b8d1a017-win64-lgpl-shared-8.0.zip"
+$ffmpegSha256 = "e7b1087c310cf8b91f5467b8ada6d7e47ce26f2777efa2317c7cc271087e5100"
+$ffmpegUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$ffmpegReleaseTag/$ffmpegArchive"
+$downloadPath = Join-Path $env:TEMP "hamahiga-$ffmpegSha256.zip"
+$stagingPath = Join-Path $env:TEMP "hamahiga-ffmpeg-$ffmpegSha256"
+
+Remove-Item $downloadPath -Force -ErrorAction SilentlyContinue
+Remove-Item $stagingPath -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path $libDir -Force | Out-Null
+New-Item -ItemType Directory -Path $stagingPath -Force | Out-Null
 
-# FFmpeg pre-built (shared build with headers and import libraries)
-# Per https://github.com/zmwangx/rust-ffmpeg/wiki/Notes-on-building:
-# Set FFMPEG_DIR to the directory containing 'include' and 'lib', and add 'bin' to PATH
-$ffmpegDir = "$libDir\ffmpeg"
-$ffmpegZip = "$libDir\ffmpeg.zip"
-
-if (-not (Test-Path "$ffmpegDir\lib\avformat.lib")) {
-    Write-Host "📥 Downloading FFmpeg shared libraries (with headers)..." -ForegroundColor Cyan
-    $ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl-shared.zip"
-    
-    try {
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -Uri $ffmpegUrl -OutFile $ffmpegZip -TimeoutSec 300
-        
-        Write-Host "📦 Extracting FFmpeg..." -ForegroundColor Cyan
-        Expand-Archive -Path $ffmpegZip -DestinationPath $libDir -Force
-        
-        # Rename to consistent path
-        Get-ChildItem -Path $libDir -Filter "ffmpeg-*" -Directory | 
-            Rename-Item -NewName "ffmpeg" -Force
-        
-        Remove-Item $ffmpegZip -Force
-        Write-Host "✅ FFmpeg libraries ready" -ForegroundColor Green
-    } catch {
-        Write-Host "⚠️  Could not download FFmpeg: $_" -ForegroundColor Yellow
-        Write-Host "   Manual: Download shared build from https://github.com/BtbN/FFmpeg-Builds" -ForegroundColor Gray
+try {
+    Invoke-WebRequest -Uri $ffmpegUrl -OutFile $downloadPath -UseBasicParsing -TimeoutSec 300
+    $actualHash = (Get-FileHash $downloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $ffmpegSha256) {
+        throw "FFmpeg SHA-256 mismatch: expected $ffmpegSha256, got $actualHash"
     }
-} else {
-    Write-Host "✅ FFmpeg libraries already present" -ForegroundColor Green
+
+    Expand-Archive -Path $downloadPath -DestinationPath $stagingPath -Force
+    $extractedDirectories = @(Get-ChildItem $stagingPath -Directory)
+    if ($extractedDirectories.Count -ne 1) {
+        throw "FFmpeg archive layout was not the expected single top-level directory."
+    }
+
+    $validatedFfmpeg = $extractedDirectories[0].FullName
+    foreach ($required in @(
+        "include\libavformat\avformat.h",
+        "lib\avformat.lib",
+        "bin\avformat-*.dll"
+    )) {
+        if (-not (Test-Path (Join-Path $validatedFfmpeg $required))) {
+            throw "Verified FFmpeg archive is missing $required"
+        }
+    }
+
+    Remove-Item $ffmpegDir -Recurse -Force -ErrorAction SilentlyContinue
+    Move-Item $validatedFfmpeg $ffmpegDir
+} finally {
+    Remove-Item $downloadPath -Force -ErrorAction SilentlyContinue
+    Remove-Item $stagingPath -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $env:FFMPEG_DIR = $ffmpegDir
-if (Test-Path "C:\Program Files\LLVM\bin") {
-    $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
-}
-if (Test-Path "$ffmpegDir\bin") {
-    $env:Path = "$ffmpegDir\bin;$env:Path"
-}
+$env:Path = "$ffmpegDir\bin;$env:Path"
+Write-Host "Verified FFmpeg ready: $ffmpegDir" -ForegroundColor Green
 
-# GPAC pre-built (optional)
-Write-Host ""
-$buildGPAC = Read-Host "Build with GPAC support? (y/n)"
-
+$buildGPAC = Read-Host "Build with an existing, trusted GPAC installation? (y/n)"
 if ($buildGPAC -eq "y") {
-    $gpacDir = "$libDir\gpac"
-    $gpacZip = "$libDir\gpac.zip"
-    
-    if (-not (Test-Path "$gpacDir\lib\libgpac.lib")) {
-        Write-Host "📥 Downloading GPAC libraries..." -ForegroundColor Cyan
-        $gpacUrl = "https://github.com/gpac/gpac/releases/download/latest/gpac_static_libs_win64.zip"
-        
-        try {
-            $ProgressPreference = 'SilentlyContinue'
-            Invoke-WebRequest -Uri $gpacUrl -OutFile $gpacZip -TimeoutSec 300
-            
-            Write-Host "📦 Extracting GPAC..." -ForegroundColor Cyan
-            Expand-Archive -Path $gpacZip -DestinationPath $gpacDir -Force
-            
-            Remove-Item $gpacZip -Force
-            Write-Host "✅ GPAC libraries ready" -ForegroundColor Green
-        } catch {
-            Write-Host "⚠️  Could not download GPAC: $_" -ForegroundColor Yellow
-            Write-Host "   Manual: Download from https://github.com/gpac/gpac/releases" -ForegroundColor Gray
-        }
-    } else {
-        Write-Host "✅ GPAC libraries already present" -ForegroundColor Green
+    if (-not $env:GPAC_DIR) {
+        throw "GPAC_DIR must point to a separately provisioned and trusted GPAC development tree. The script does not download mutable GPAC release assets."
     }
-    if (Test-Path "$gpacDir\lib") {
-        $env:GPAC_DIR = $gpacDir
-    }
-} else {
-    Write-Host "⏭️  Building without GPAC (FFmpeg-only mode)" -ForegroundColor Gray
-}
-
-# Step 5: Refresh environment
-Write-Host ""
-Write-Host "Step 5: Refreshing environment..." -ForegroundColor Yellow
-
-$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-Write-Host "✅ Environment variables loaded" -ForegroundColor Green
-
-# Step 6: Build project
-Write-Host ""
-Write-Host "Step 6: Building Rust project..." -ForegroundColor Yellow
-
-if (Test-Path "Cargo.toml") {
-    Write-Host "📦 Compiling in release mode..." -ForegroundColor Cyan
-    Write-Host "   (This may take 3-5 minutes on first build)" -ForegroundColor Gray
-    Write-Host ""
-    
-    $cargoArgs = @("build", "--release")
-    if ($env:GPAC_DIR) {
-        $cargoArgs += @("--features", "static-gpac")
-    }
-    cargo @cargoArgs
-    
-    if ($LASTEXITCODE -eq 0) {
-        $binaryPath = "target\release\hamahiga.exe"
-        $binarySize = [math]::Round((Get-Item $binaryPath).Length / 1MB, 2)
-        if (Test-Path "$ffmpegDir\bin") {
-            Copy-Item "$ffmpegDir\bin\*.dll" "target\release\" -Force
-        }
-        
-        Write-Host ""
-        Write-Host "✅ Build successful!" -ForegroundColor Green
-        Write-Host "   Binary: $binaryPath" -ForegroundColor Cyan
-        Write-Host "   Size: $binarySize MB" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "📋 Usage:" -ForegroundColor Cyan
-        Write-Host "   .\target\release\hamahiga.exe analyze video.mp4" -ForegroundColor White
-        Write-Host "   .\target\release\hamahiga.exe optimize video.mp4 -o out.mp4" -ForegroundColor White
-    } else {
-        Write-Host ""
-        Write-Host "❌ Build failed. Check error messages above." -ForegroundColor Red
-        Write-Host ""
-        Write-Host "Troubleshooting:" -ForegroundColor Yellow
-        Write-Host "  - Verify LLVM/pkg-config installed: llvm-config --version" -ForegroundColor Gray
-        Write-Host "  - Check lib directory: $libDir" -ForegroundColor Gray
-        Write-Host "  - Try: cargo clean && cargo build --release" -ForegroundColor Gray
-        exit 1
-    }
-} else {
-    Write-Host "❌ Cargo.toml not found." -ForegroundColor Red
-    Write-Host "   Run from project directory containing Cargo.toml" -ForegroundColor Gray
-    exit 1
-}
-
-# Step 7: Verify the build toolchain
-Write-Host ""
-Write-Host "Step 7: Verifying setup..." -ForegroundColor Yellow
-
-$checks = @(
-    @{ Name = "Rust"; Cmd = "rustc"; Args = "--version" },
-    @{ Name = "Cargo"; Cmd = "cargo"; Args = "--version" },
-    @{ Name = "LLVM"; Cmd = "clang"; Args = "--version" }
-)
-
-foreach ($check in $checks) {
-    $installed = Get-Command $check.Cmd -ErrorAction SilentlyContinue
-    if ($installed) {
-        $version = & $check.Cmd $check.Args 2>&1 | Select-Object -First 1
-        Write-Host "✅ $($check.Name): $version" -ForegroundColor Green
-    } else {
-        Write-Host "⏭️  $($check.Name): Not in PATH (optional)" -ForegroundColor Gray
+    if (-not (Test-Path (Join-Path $env:GPAC_DIR "lib\libgpac.lib"))) {
+        throw "GPAC_DIR does not contain lib\libgpac.lib."
     }
 }
 
-Write-Host ""
-Write-Host "=== Setup Complete ===" -ForegroundColor Green
-Write-Host ""
-Write-Host "📦 Package Manager Used: $packageManager" -ForegroundColor Cyan
-Write-Host "📚 Library Location: $libDir" -ForegroundColor Cyan
-Write-Host ""
-Write-Host "💡 Notes:" -ForegroundColor Cyan
-Write-Host "   - No ffmpeg.exe or MP4Box.exe is required at runtime" -ForegroundColor Gray
-Write-Host "   - FFmpeg DLLs are copied beside the dynamically linked executable" -ForegroundColor Gray
-Write-Host "   - Restart terminal to ensure all PATH updates" -ForegroundColor Gray
-Write-Host ""
+Write-Host "Step 5: Building the project..." -ForegroundColor Yellow
+$cargoArgs = @("build", "--release", "--locked")
+if ($buildGPAC -eq "y") {
+    $cargoArgs += @("--features", "static-gpac")
+}
+& cargo @cargoArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "Cargo build failed."
+}
+
+$binaryPath = "target\release\hamahiga.exe"
+$binarySize = [math]::Round((Get-Item $binaryPath).Length / 1MB, 2)
+Copy-Item "$ffmpegDir\bin\*.dll" "target\release\" -Force
+
+Write-Host "Build successful: $binaryPath ($binarySize MB)" -ForegroundColor Green
+Write-Host "FFmpeg DLLs were copied beside the executable." -ForegroundColor Gray

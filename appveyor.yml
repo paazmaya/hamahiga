@@ -25,6 +25,8 @@ environment:
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: 1
   HAMAHIGA_DISABLE_GPAC: "1"
+  RUST_TOOLCHAIN: "1.92.0"
+  LLVM_CHOCO_VERSION: "19.1.7"
   LIBCLANG_PATH: C:\Program Files\LLVM\bin
   FFMPEG_RELEASE_TAG: autobuild-2026-02-28-12-59
   FFMPEG_ARCHIVE: ffmpeg-n8.0.1-66-g27b8d1a017-win64-lgpl-shared-8.0.zip
@@ -51,13 +53,16 @@ install:
         .\rustup-init.exe -y --default-host x86_64-pc-windows-msvc
         Remove-Item rustup-init.exe
       }
+      rustup set auto-self-update disable
+      rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+      rustup default $env:RUST_TOOLCHAIN
   - set PATH=%USERPROFILE%\.cargo\bin;%PATH%
   - rustup show
   - rustc -V
   - cargo -V
   - ps: |
       if (-not (Test-Path "$env:LIBCLANG_PATH\libclang.dll")) {
-        choco install llvm --yes --no-progress
+        choco install llvm --version=$env:LLVM_CHOCO_VERSION --yes --no-progress
         if ($LASTEXITCODE -ne 0) {
           throw "LLVM installation failed"
         }
@@ -131,6 +136,17 @@ test_script:
 
       New-Item -ItemType Directory -Path dist -Force | Out-Null
       Copy-Item "$targetDir\hamahiga.exe", "$targetDir\*.dll", LICENSE, README.md dist
+      $artifactNames = Get-ChildItem dist -File | ForEach-Object Name
+      $unexpected = $artifactNames | Where-Object {
+        $_ -ne "hamahiga.exe" -and
+        $_ -ne "LICENSE" -and
+        $_ -ne "README.md" -and
+        -not $_.EndsWith(".dll")
+      }
+      if ($unexpected) {
+        throw "Unexpected Windows artifact files: $($unexpected -join ', ')"
+      }
+      Get-FileHash dist\* -Algorithm SHA256 | Format-Table -AutoSize
 
 artifacts:
   - path: dist\*
