@@ -19,8 +19,8 @@ include = [
 ]
 
 [dependencies]
-clap = { version = "4.5.48", features = ["derive"] }
-anyhow = "1.0.100"
+clap = { version = "4.6.10", features = ["derive"] }
+anyhow = "1.0.105"
 
 # FFmpeg & GPAC native libraries
 # Windows (MSVC):
@@ -44,7 +44,7 @@ static-gpac = []
 static-native = ["static-ffmpeg", "static-gpac"]
 
 [build-dependencies]
-pkg-config = "0.3.32"
+pkg-config = "0.3.34"
 
 [profile.release]
 opt-level = 3
