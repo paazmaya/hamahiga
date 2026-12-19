@@ -4,6 +4,8 @@
 
 A command-line tool that analyzes and optimizes MP4/MOV files for progressive streaming by relocating the moov atom to the beginning of the file. This enables videos to start playing before the entire file downloads.
 
+![Atom arrow](./icon.png)
+
 ## Core Functionality
 
 1. **MP4 Analysis** (`analyze` command)
