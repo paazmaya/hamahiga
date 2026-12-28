@@ -59,7 +59,6 @@ copyright = "2026, Juga Paazmaya"
 license-file = ["LICENSE", "0"]
 section = "video"
 priority = "optional"
-depends = "libc6"
 assets = [
   { source = "target/release/hamahiga", dest = "usr/bin/", mode = "755" },
   { source = "README.md", dest = "usr/share/doc/hamahiga/README.md", mode = "644" },

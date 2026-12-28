@@ -91,3 +91,65 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # Needed to get PR information, if any
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  gpac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      HAMAHIGA_REQUIRE_GPAC: "1"
+    steps:
+      - name: Checkout code and media fixture
+        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f65b329d365 # v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Install and locate native libraries
+        run: |
+          git lfs pull
+          brew install pkg-config ffmpeg gpac
+          echo "PKG_CONFIG_PATH=$(brew --prefix ffmpeg)/lib/pkgconfig:$(brew --prefix gpac)/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LDFLAGS=" >> "$GITHUB_ENV"
+      - name: Test with GPAC required
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal
+          cargo +1.92.0 test --locked
+          cargo +1.92.0 build --locked
+      - name: Verify the default command commits GPAC output
+        shell: bash
+        run: |
+          target/debug/hamahiga optimize tests/fixtures/chaptered.mp4 --output "$RUNNER_TEMP/gpac-output.mp4" \
+            | tee "$RUNNER_TEMP/gpac-output.log"
+          grep -F 'Optimized with GPAC' "$RUNNER_TEMP/gpac-output.log"
+
+  debian-package:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout code and media fixture
+        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f65b329d365 # v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Build the Debian 13 package
+        run: |
+          git lfs pull
+          ./build-deb-docker.sh
+      - name: Install and exercise the package on clean Debian 13
+        run: |
+          set -- target/debian/*.deb
+          test "$#" -eq 1
+          docker run --rm \
+            --mount "type=bind,src=$PWD/$1,dst=/hamahiga.deb,readonly" \
+            --mount "type=bind,src=$PWD/tests/fixtures/chaptered.mp4,dst=/input.mp4,readonly" \
+            docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 \
+            sh -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends /hamahiga.deb
+              if command -v ffmpeg || command -v MP4Box; then
+                  echo "The runtime must not require a media CLI." >&2
+                  exit 1
+              fi
+              hamahiga optimize /input.mp4 --output /tmp/optimized.mp4
+              hamahiga analyze /tmp/optimized.mp4 > /tmp/analysis
+              grep -F "Optimized for streaming: moov before mdat" /tmp/analysis
+            '

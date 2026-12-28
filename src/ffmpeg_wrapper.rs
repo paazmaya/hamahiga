@@ -18,6 +18,140 @@ impl FfmpegOptimizer {
 
 struct InputContext(*mut ffi::AVFormatContext);
 
+pub struct MediaProperties {
+    tracks: Vec<Track>,
+    chapters: Vec<Chapter>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Track {
+    kind: u32,
+    codec: u32,
+    width: i32,
+    height: i32,
+    channels: i32,
+    sample_rate: i32,
+    language: Vec<u8>,
+}
+
+struct Chapter {
+    start: i64,
+    end: i64,
+    time_base: ffi::AVRational,
+    title: Vec<u8>,
+}
+
+impl MediaProperties {
+    pub fn read(path: &Path) -> Result<Self> {
+        let input = InputContext::open(path)?;
+        let mut tracks = Vec::new();
+        let mut chapters = Vec::new();
+        unsafe {
+            let ctx = &*input.0;
+            for index in 0..ctx.nb_streams as usize {
+                let stream = &**ctx.streams.add(index);
+                if is_chapter_carrier(stream, ctx.nb_chapters) {
+                    continue;
+                }
+                let codec = &*stream.codecpar;
+                let mut language = metadata_value(stream.metadata, c"language");
+                if language == b"und" {
+                    language.clear();
+                }
+                tracks.push(Track {
+                    kind: codec.codec_type as u32,
+                    codec: codec.codec_id as u32,
+                    width: codec.width,
+                    height: codec.height,
+                    channels: codec.ch_layout.nb_channels,
+                    sample_rate: codec.sample_rate,
+                    language,
+                });
+            }
+            for index in 0..ctx.nb_chapters as usize {
+                let chapter = &**ctx.chapters.add(index);
+                chapters.push(Chapter {
+                    start: chapter.start,
+                    end: chapter.end,
+                    time_base: chapter.time_base,
+                    title: metadata_value(chapter.metadata, c"title"),
+                });
+            }
+        }
+        if tracks.is_empty() {
+            return Err(anyhow!("No media tracks found in {}", path.display()));
+        }
+        tracks.sort_unstable();
+        Ok(Self { tracks, chapters })
+    }
+
+    pub fn verify(&self, output: &Self) -> Result<()> {
+        if self.tracks != output.tracks {
+            return Err(anyhow!(
+                "Media track count or properties changed ({} input, {} output)",
+                self.tracks.len(),
+                output.tracks.len()
+            ));
+        }
+        if self.chapters.len() != output.chapters.len() {
+            return Err(anyhow!(
+                "Chapter count changed ({} input, {} output)",
+                self.chapters.len(),
+                output.chapters.len()
+            ));
+        }
+        for (index, (input, output)) in self.chapters.iter().zip(&output.chapters).enumerate() {
+            if input.title != output.title
+                || !same_timestamp(input.start, input.time_base, output.start, output.time_base)
+                || !same_timestamp(input.end, input.time_base, output.end, output.time_base)
+            {
+                return Err(anyhow!("Title or timing changed for chapter {}", index + 1));
+            }
+        }
+        Ok(())
+    }
+}
+
+unsafe fn metadata_value(metadata: *const ffi::AVDictionary, key: &CStr) -> Vec<u8> {
+    let entry = unsafe { ffi::av_dict_get(metadata, key.as_ptr(), ptr::null(), 0) };
+    if entry.is_null() {
+        Vec::new()
+    } else {
+        unsafe { CStr::from_ptr((*entry).value).to_bytes().to_vec() }
+    }
+}
+
+fn same_timestamp(a: i64, a_base: ffi::AVRational, b: i64, b_base: ffi::AVRational) -> bool {
+    if a == ffi::AV_NOPTS_VALUE || b == ffi::AV_NOPTS_VALUE {
+        return a == b;
+    }
+    if a_base.num <= 0 || a_base.den <= 0 || b_base.num <= 0 || b_base.den <= 0 {
+        return false;
+    }
+    // Compare in a common time base, allowing half a tick of the coarser clock.
+    let a_tick = i128::from(a_base.num) * i128::from(b_base.den);
+    let b_tick = i128::from(b_base.num) * i128::from(a_base.den);
+    (i128::from(a) * a_tick - i128::from(b) * b_tick).abs() <= a_tick.max(b_tick) / 2
+}
+
+impl InputContext {
+    fn open(path: &Path) -> Result<Self> {
+        let path = path_to_c_string(path)?;
+        let mut input = Self(ptr::null_mut());
+        let result = unsafe {
+            ffi::avformat_open_input(&mut input.0, path.as_ptr(), ptr::null(), ptr::null_mut())
+        };
+        if result < 0 {
+            return Err(ffmpeg_error("opening input with FFmpeg", result));
+        }
+        let result = unsafe { ffi::avformat_find_stream_info(input.0, ptr::null_mut()) };
+        if result < 0 {
+            return Err(ffmpeg_error("reading input stream information", result));
+        }
+        Ok(input)
+    }
+}
+
 impl Drop for InputContext {
     #[cfg_attr(coverage, coverage(off))]
     fn drop(&mut self) {
@@ -111,10 +245,18 @@ fn path_to_c_string(path: &Path) -> Result<CString> {
 }
 
 #[cfg_attr(coverage, coverage(off))]
-fn copy_streams(input: *mut ffi::AVFormatContext, output: *mut ffi::AVFormatContext) -> Result<()> {
+fn copy_streams(
+    input: *mut ffi::AVFormatContext,
+    output: *mut ffi::AVFormatContext,
+) -> Result<Vec<Option<usize>>> {
     unsafe {
+        let mut stream_map = Vec::with_capacity((*input).nb_streams as usize);
         for index in 0..(*input).nb_streams {
             let input_stream = *(*input).streams.add(index as usize);
+            if is_chapter_carrier(&*input_stream, (*input).nb_chapters) {
+                stream_map.push(None);
+                continue;
+            }
             let output_stream = ffi::avformat_new_stream(output, ptr::null());
             if output_stream.is_null() {
                 return Err(anyhow!("FFmpeg could not create output stream {}", index));
@@ -129,6 +271,7 @@ fn copy_streams(input: *mut ffi::AVFormatContext, output: *mut ffi::AVFormatCont
                 ));
             }
 
+            stream_map.push(Some((*output_stream).index as usize));
             (*output_stream).time_base = (*input_stream).time_base;
             (*output_stream).avg_frame_rate = (*input_stream).avg_frame_rate;
             (*output_stream).r_frame_rate = (*input_stream).r_frame_rate;
@@ -153,35 +296,67 @@ fn copy_streams(input: *mut ffi::AVFormatContext, output: *mut ffi::AVFormatCont
             return Err(ffmpeg_error("copying container metadata", result));
         }
 
+        Ok(stream_map)
+    }
+}
+
+fn is_chapter_carrier(stream: &ffi::AVStream, chapter_count: u32) -> bool {
+    // The MOV demuxer marks chapter text tracks as discarded binary data.
+    let codec = unsafe { &*stream.codecpar };
+    chapter_count != 0
+        && codec.codec_type == ffi::AVMediaType::AVMEDIA_TYPE_DATA
+        && codec.codec_id == ffi::AVCodecID::AV_CODEC_ID_BIN_DATA
+        && codec.codec_tag == u32::from_le_bytes(*b"text")
+        && stream.discard == ffi::AVDiscard::AVDISCARD_ALL
+}
+
+fn copy_chapters(input: &InputContext, output: &mut OutputContext) -> Result<()> {
+    unsafe {
+        let input = &*input.0;
+        if input.nb_chapters == 0 {
+            return Ok(());
+        }
+        let output = &mut *output.ptr;
+        output.chapters =
+            ffi::av_calloc(input.nb_chapters as usize, size_of::<*mut ffi::AVChapter>()).cast();
+        if output.chapters.is_null() {
+            return Err(anyhow!("FFmpeg could not allocate the output chapter list"));
+        }
+        for index in 0..input.nb_chapters as usize {
+            let source = &**input.chapters.add(index);
+            let chapter = ffi::av_mallocz(size_of::<ffi::AVChapter>()).cast::<ffi::AVChapter>();
+            if chapter.is_null() {
+                return Err(anyhow!("FFmpeg could not allocate chapter {}", index + 1));
+            }
+            chapter.write(ffi::AVChapter {
+                id: source.id,
+                time_base: source.time_base,
+                start: source.start,
+                end: source.end,
+                metadata: ptr::null_mut(),
+            });
+            output.chapters.add(index).write(chapter);
+            output.nb_chapters += 1;
+            let result = ffi::av_dict_copy(&raw mut (*chapter).metadata, source.metadata, 0);
+            if result < 0 {
+                return Err(ffmpeg_error(
+                    &format!("copying metadata for chapter {}", index + 1),
+                    result,
+                ));
+            }
+        }
         Ok(())
     }
 }
 
 #[cfg_attr(coverage, coverage(off))]
 fn optimize_mp4(input: &Path, output: &Path) -> Result<()> {
-    let input_path = path_to_c_string(input)?;
     let output_path = path_to_c_string(output)?;
     let format_name = CString::new("mp4")?;
     let movflags = CString::new("movflags")?;
     let faststart = CString::new("+faststart")?;
 
-    let mut input_ctx = InputContext(ptr::null_mut());
-    let result = unsafe {
-        ffi::avformat_open_input(
-            &mut input_ctx.0,
-            input_path.as_ptr(),
-            ptr::null(),
-            ptr::null_mut(),
-        )
-    };
-    if result < 0 {
-        return Err(ffmpeg_error("opening input with FFmpeg", result));
-    }
-
-    let result = unsafe { ffi::avformat_find_stream_info(input_ctx.0, ptr::null_mut()) };
-    if result < 0 {
-        return Err(ffmpeg_error("reading input stream information", result));
-    }
+    let input_ctx = InputContext::open(input)?;
 
     let mut output_ptr = ptr::null_mut();
     let result = unsafe {
@@ -200,7 +375,8 @@ fn optimize_mp4(input: &Path, output: &Path) -> Result<()> {
         io_opened: false,
     };
 
-    copy_streams(input_ctx.0, output_ctx.ptr)?;
+    let stream_map = copy_streams(input_ctx.0, output_ctx.ptr)?;
+    copy_chapters(&input_ctx, &mut output_ctx)?;
 
     let output_flags = unsafe { (*(*output_ctx.ptr).oformat).flags };
     if output_flags & ffi::AVFMT_NOFILE == 0 {
@@ -244,16 +420,19 @@ fn optimize_mp4(input: &Path, output: &Path) -> Result<()> {
             return Err(ffmpeg_error("reading an input packet", result));
         }
 
-        let stream_index = unsafe { (*packet.0).stream_index };
-        if stream_index < 0 || stream_index as u32 >= unsafe { (*input_ctx.0).nb_streams } {
-            return Err(anyhow!(
-                "FFmpeg returned packet for invalid stream index {stream_index}"
-            ));
-        }
+        let stream_index = unsafe { (*packet.0).stream_index } as usize;
+        let output_index = stream_map.get(stream_index).ok_or_else(|| {
+            anyhow!("FFmpeg returned packet for invalid stream index {stream_index}")
+        })?;
 
         unsafe {
-            let input_stream = *(*input_ctx.0).streams.add(stream_index as usize);
-            let output_stream = *(*output_ctx.ptr).streams.add(stream_index as usize);
+            let Some(output_index) = *output_index else {
+                ffi::av_packet_unref(packet.0);
+                continue;
+            };
+            let input_stream = *(*input_ctx.0).streams.add(stream_index);
+            let output_stream = *(*output_ctx.ptr).streams.add(output_index);
+            (*packet.0).stream_index = (*output_stream).index;
             ffi::av_packet_rescale_ts(
                 packet.0,
                 (*input_stream).time_base,
@@ -277,7 +456,70 @@ fn optimize_mp4(input: &Path, output: &Path) -> Result<()> {
     if result < 0 {
         return Err(ffmpeg_error("writing the output MP4 trailer", result));
     }
+    if output_ctx.io_opened {
+        let io_error = unsafe {
+            let io = (*output_ctx.ptr).pb;
+            ffi::avio_flush(io);
+            (*io).error
+        };
+        let result = unsafe { ffi::avio_closep(&raw mut (*output_ctx.ptr).pb) };
+        output_ctx.io_opened = false;
+        if io_error < 0 {
+            return Err(ffmpeg_error("flushing the output MP4", io_error));
+        }
+        if result < 0 {
+            return Err(ffmpeg_error("closing the output MP4", result));
+        }
+    }
     Ok(())
+}
+
+#[cfg(test)]
+pub fn assert_fixture_tracks_preserved(input: &Path, output: &Path) {
+    fn packets(path: &Path) -> Vec<Vec<Vec<u8>>> {
+        let input = InputContext::open(path).unwrap();
+        let packet = Packet::allocate().unwrap();
+        let mut packets = vec![Vec::new(); unsafe { (*input.0).nb_streams } as usize];
+        unsafe {
+            let ctx = input.0;
+            assert_eq!(
+                metadata_value((*ctx).metadata, c"title"),
+                b"Hamahiga preservation fixture"
+            );
+            assert_eq!((*ctx).nb_chapters, 2);
+            for (index, title) in [b"Opening", b"Closing"].into_iter().enumerate() {
+                assert_eq!(
+                    metadata_value((**(*ctx).chapters.add(index)).metadata, c"title"),
+                    title
+                );
+            }
+            loop {
+                let result = ffi::av_read_frame(input.0, packet.0);
+                if result == ffi::AVERROR_EOF {
+                    break;
+                }
+                assert!(result >= 0, "{}", ffmpeg_error("reading packet", result));
+                let pkt = &*packet.0;
+                let stream = &**(*ctx).streams.add(pkt.stream_index as usize);
+                let kind = (*stream.codecpar).codec_type;
+                if pkt.size > 0
+                    && matches!(
+                        kind,
+                        ffi::AVMediaType::AVMEDIA_TYPE_AUDIO | ffi::AVMediaType::AVMEDIA_TYPE_VIDEO
+                    )
+                {
+                    let bytes = std::slice::from_raw_parts(pkt.data, pkt.size as usize);
+                    packets[pkt.stream_index as usize].push(bytes.to_vec());
+                }
+                ffi::av_packet_unref(packet.0);
+            }
+        }
+        packets.retain(|stream| !stream.is_empty());
+        assert_eq!(packets.len(), 3, "a video track and two audio tracks");
+        packets
+    }
+
+    assert_eq!(packets(input), packets(output));
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ mod ffmpeg_wrapper;
 mod gpac_wrapper;
 mod mp4_parser;
 
-use ffmpeg_wrapper::FfmpegOptimizer;
+use ffmpeg_wrapper::{FfmpegOptimizer, MediaProperties};
 use gpac_wrapper::GpacOptimizer;
 use mp4_parser::Mp4Parser;
 
@@ -208,18 +208,35 @@ fn optimize_file(
         println!("🔧 Using direct native library bindings...");
     }
 
-    let temporary = TemporaryOutput::create(output)?;
-    if !use_ffmpeg {
-        optimize_with_gpac(input, temporary.path(), inter, verbose)?;
+    let source = MediaProperties::read(input)
+        .with_context(|| format!("Failed to inspect input media {}", input.display()))?;
+    let ffmpeg = || {
+        stage_optimized_output(output, &source, |path| {
+            FfmpegOptimizer::optimize(input, path, verbose)
+        })
+    };
+    let (temporary, verify_parser, backend) = if use_ffmpeg {
+        let (temporary, parser) = ffmpeg()?;
+        (temporary, parser, "FFmpeg")
     } else {
-        FfmpegOptimizer::optimize(input, temporary.path(), verbose)?;
-    }
+        match stage_optimized_output(output, &source, |path| {
+            GpacOptimizer::optimize(input, path, inter, verbose)
+        }) {
+            Ok((temporary, parser)) => (temporary, parser, "GPAC"),
+            Err(error) => {
+                eprintln!("⚠️  GPAC attempt failed: {error:#}; trying FFmpeg");
+                let (temporary, parser) = ffmpeg().with_context(|| {
+                    format!("GPAC attempt failed ({error:#}); FFmpeg fallback also failed")
+                })?;
+                (temporary, parser, "FFmpeg")
+            }
+        }
+    };
 
-    // Verify the optimization worked
-    temporary.verify_identity()?;
     let output_size = fs::metadata(temporary.path())?.len();
+    temporary.commit(output, force)?;
     println!();
-    println!("✅ Optimization complete!");
+    println!("✅ Optimized with {backend}");
     println!(
         "   Output size: {} bytes ({:.2} MB)",
         output_size,
@@ -229,12 +246,8 @@ fn optimize_file(
     warn_if_output_grew(input_size, output_size);
 
     println!();
-    println!("=== Verifying Optimized File ===");
-
-    let verify_parser = verify_optimized_output(temporary.path())?;
+    println!("=== Verified Output ===");
     verify_parser.print_detailed();
-    temporary.verify_identity()?;
-    temporary.commit(output, force)?;
 
     Ok(())
 }
@@ -626,6 +639,22 @@ fn verify_optimized_output(output: &Path) -> Result<Mp4Parser> {
     Ok(verify_parser)
 }
 
+fn stage_optimized_output(
+    output: &Path,
+    source: &MediaProperties,
+    optimize: impl FnOnce(&Path) -> Result<()>,
+) -> Result<(TemporaryOutput, Mp4Parser)> {
+    let temporary = TemporaryOutput::create(output)?;
+    optimize(temporary.path())?;
+    temporary.verify_identity()?;
+    let parser = verify_optimized_output(temporary.path())?;
+    let actual =
+        MediaProperties::read(temporary.path()).context("Failed to inspect optimized media")?;
+    source.verify(&actual)?;
+    temporary.verify_identity()?;
+    Ok((temporary, parser))
+}
+
 struct TemporaryOutput {
     directory: PathBuf,
     path: PathBuf,
@@ -957,42 +986,8 @@ fn replace_file(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(has_libgpac)]
-fn optimize_with_gpac(input: &Path, output: &Path, inter: u32, verbose: bool) -> Result<()> {
-    match GpacOptimizer::optimize(input, output, inter, verbose) {
-        Ok(()) => {
-            println!("✅ GPAC optimization complete");
-            Ok(())
-        }
-        Err(error) => fallback_to_ffmpeg(input, output, verbose, error),
-    }
-}
-
-#[cfg(not(has_libgpac))]
-fn optimize_with_gpac(input: &Path, output: &Path, inter: u32, verbose: bool) -> Result<()> {
-    let error = GpacOptimizer::optimize(input, output, inter, verbose)
-        .expect_err("GPAC unexpectedly succeeded without a linked native library");
-    fallback_to_ffmpeg(input, output, verbose, error)
-}
-
-fn fallback_to_ffmpeg(
-    input: &Path,
-    output: &Path,
-    verbose: bool,
-    error: anyhow::Error,
-) -> Result<()> {
-    if verbose {
-        println!("⚠️  GPAC failed: {error}, trying FFmpeg");
-    } else {
-        println!("⚠️  GPAC not available, using FFmpeg");
-    }
-    FfmpegOptimizer::optimize(input, output, verbose).context(format!(
-        "GPAC failed ({error}); FFmpeg fallback also failed"
-    ))
-}
-
 fn warn_if_output_grew(input_size: u64, output_size: u64) {
-    if output_size > input_size * 110 / 100 {
+    if output_size > input_size.saturating_add(input_size / 10) {
         println!("   ⚠️  Warning: Output file is >10% larger than input");
     }
 }
@@ -1108,12 +1103,17 @@ mod tests {
 
     static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(0);
     const UNOPTIMIZED_MP4: &[u8] = include_bytes!("../tests/fixtures/unoptimized.mp4");
+    const CHAPTERED_MP4: &[u8] = include_bytes!("../tests/fixtures/chaptered.mp4");
 
     fn fixture(tag: &str) -> PathBuf {
+        media_fixture(tag, UNOPTIMIZED_MP4)
+    }
+
+    fn media_fixture(tag: &str, bytes: &[u8]) -> PathBuf {
         let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
         let path =
             std::env::temp_dir().join(format!("hamahiga-{tag}-{}-{id}.mp4", std::process::id()));
-        fs::write(&path, UNOPTIMIZED_MP4).unwrap();
+        fs::write(&path, bytes).unwrap();
         path
     }
 
@@ -1305,7 +1305,7 @@ mod tests {
                 "gpac-fallback"
             });
             let output = input.with_extension("fallback.mp4");
-            optimize_file(&input, &output, 500, false, false, verbose).unwrap();
+            optimize_file(&input, &output, 0, false, false, verbose).unwrap();
             assert_optimized(&output);
             fs::remove_file(input).unwrap();
             fs::remove_file(output).unwrap();
@@ -1319,37 +1319,72 @@ mod tests {
     }
 
     #[test]
-    fn includes_fallback_context_when_ffmpeg_cannot_write_output() {
-        let input = fixture("fallback-error");
-        let output = input.with_file_name("missing-parent/optimized.mp4");
-        let error = fallback_to_ffmpeg(&input, &output, true, anyhow!("simulated GPAC failure"))
-            .unwrap_err();
-        assert!(error.to_string().contains("GPAC failed"));
-        fs::remove_file(input).unwrap();
+    fn ffmpeg_backend_optimizes_without_external_processes() {
+        let input = media_fixture("ffmpeg-input", CHAPTERED_MP4);
+        let output = input.with_extension("optimized.mp4");
+
+        optimize_file(&input, &output, 500, true, false, false).unwrap();
+
+        assert_optimized(&output);
+        ffmpeg_wrapper::assert_fixture_tracks_preserved(&input, &output);
+        let _ = fs::remove_file(input);
+        let _ = fs::remove_file(output);
     }
 
     #[test]
-    fn ffmpeg_backend_optimizes_without_external_processes() {
-        let input = fixture("ffmpeg-input");
+    fn ffmpeg_preserves_nero_chapters_and_does_not_publish_a_lossy_result() {
+        let mut bytes = UNOPTIMIZED_MP4.to_vec();
+        let moov = bytes
+            .windows(4)
+            .rposition(|window| window == b"moov")
+            .unwrap()
+            - 4;
+        assert_eq!(
+            u32::from_be_bytes(bytes[moov..moov + 4].try_into().unwrap()) as usize,
+            bytes.len() - moov
+        );
+        // A version-one Nero chapter list with a single chapter starting at zero.
+        bytes.extend_from_slice(
+            b"\0\0\0\x29udta\0\0\0\x21chpl\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\x07Opening",
+        );
+        let size = u32::try_from(bytes.len() - moov).unwrap();
+        bytes[moov..moov + 4].copy_from_slice(&size.to_be_bytes());
+        let input = media_fixture("nero-chapters", &bytes);
+        let no_chapters = fixture("without-chapters");
         let output = input.with_extension("optimized.mp4");
+        fs::write(&output, b"existing destination").unwrap();
 
-        FfmpegOptimizer::optimize(&input, &output, false).unwrap();
+        let source = MediaProperties::read(&input).unwrap();
+        let error = stage_optimized_output(&output, &source, |path| {
+            FfmpegOptimizer::optimize(&no_chapters, path, false)
+        })
+        .err()
+        .expect("a backend result without the chapter must fail verification");
+        assert!(error.to_string().contains("Chapter count changed"));
+        assert_eq!(fs::read(&output).unwrap(), b"existing destination");
+        assert_eq!(fs::read(&input).unwrap(), bytes);
 
+        optimize_file(&input, &output, 500, true, true, false).unwrap();
         assert_optimized(&output);
-        assert!(output.metadata().unwrap().len() <= input.metadata().unwrap().len() * 2);
-        let _ = fs::remove_file(input);
-        let _ = fs::remove_file(output);
+        fs::remove_file(no_chapters).unwrap();
+        fs::remove_file(input).unwrap();
+        fs::remove_file(output).unwrap();
     }
 
     #[cfg(has_libgpac)]
     #[test]
     fn gpac_backend_optimizes_without_external_processes() {
-        let input = fixture("gpac-input");
+        let input = media_fixture("gpac-input", CHAPTERED_MP4);
         let output = input.with_extension("optimized.mp4");
 
-        GpacOptimizer::optimize(&input, &output, 500, false).unwrap();
-
+        let source = MediaProperties::read(&input).unwrap();
+        let (temporary, _) = stage_optimized_output(&output, &source, |path| {
+            GpacOptimizer::optimize(&input, path, 500, false)
+        })
+        .unwrap();
+        temporary.commit(&output, false).unwrap();
         assert_optimized(&output);
+        ffmpeg_wrapper::assert_fixture_tracks_preserved(&input, &output);
         let _ = fs::remove_file(input);
         let _ = fs::remove_file(output);
     }

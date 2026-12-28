@@ -1,7 +1,7 @@
 use pkg_config::Config;
-use std::collections::HashSet;
 use std::env;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
 fn emit_check_cfg() {
@@ -25,40 +25,30 @@ fn native_library_path(library: &pkg_config::Library) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn validate_dynamic_library(path: &Path, visited: &mut HashSet<PathBuf>) -> bool {
-    if !visited.insert(path.to_path_buf()) {
-        return true;
+fn validate_dynamic_library(path: &Path) -> bool {
+    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+
+    unsafe extern "C" {
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
     }
 
-    let Ok(output) = Command::new("otool").args(["-L"]).arg(path).output() else {
+    // dyld resolves system dependencies from its shared cache, not just from disk.
+    const RTLD_NOW: c_int = 0x2;
+    const RTLD_LOCAL: c_int = 0x4;
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
-    if !output.status.success() {
+    let handle = unsafe { dlopen(path.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+    if handle.is_null() {
         return false;
     }
-
-    for line in String::from_utf8_lossy(&output.stdout).lines().skip(1) {
-        let Some(dependency) = line.split_whitespace().next() else {
-            continue;
-        };
-        let dependency = Path::new(dependency);
-        if !dependency.is_absolute() {
-            continue;
-        }
-        if !dependency.exists() || !validate_dynamic_library(dependency, visited) {
-            return false;
-        }
-    }
-
-    true
+    unsafe { dlclose(handle) == 0 }
 }
 
 #[cfg(target_os = "linux")]
-fn validate_dynamic_library(path: &Path, visited: &mut HashSet<PathBuf>) -> bool {
-    if !visited.insert(path.to_path_buf()) {
-        return true;
-    }
-
+fn validate_dynamic_library(path: &Path) -> bool {
     let Ok(output) = Command::new("ldd").arg(path).output() else {
         return false;
     };
@@ -66,14 +56,12 @@ fn validate_dynamic_library(path: &Path, visited: &mut HashSet<PathBuf>) -> bool
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn validate_dynamic_library(path: &Path, visited: &mut HashSet<PathBuf>) -> bool {
-    let _ = (path, visited);
+fn validate_dynamic_library(_path: &Path) -> bool {
     true
 }
 
 fn dynamic_gpac_is_loadable(library: &pkg_config::Library) -> bool {
-    native_library_path(library)
-        .is_some_and(|path| validate_dynamic_library(&path, &mut HashSet::new()))
+    native_library_path(library).is_some_and(|path| validate_dynamic_library(&path))
 }
 
 fn gpac_from_directory(library_dir: &Path, prefer_static: bool) -> bool {
@@ -92,14 +80,14 @@ fn gpac_from_directory(library_dir: &Path, prefer_static: bool) -> bool {
         #[cfg(target_os = "macos")]
         {
             let path = library_dir.join("libgpac.dylib");
-            if !path.is_file() || !validate_dynamic_library(&path, &mut HashSet::new()) {
+            if !path.is_file() || !validate_dynamic_library(&path) {
                 return false;
             }
         }
         #[cfg(target_os = "linux")]
         {
             let path = library_dir.join("libgpac.so");
-            if !path.is_file() || !validate_dynamic_library(&path, &mut HashSet::new()) {
+            if !path.is_file() || !validate_dynamic_library(&path) {
                 return false;
             }
         }
@@ -206,6 +194,7 @@ fn main() {
         "CPPFLAGS",
         "LIBRARY_PATH",
         "HAMAHIGA_DISABLE_GPAC",
+        "HAMAHIGA_REQUIRE_GPAC",
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
@@ -221,7 +210,12 @@ fn main() {
         }
     }
 
+    let require_gpac = env::var_os("HAMAHIGA_REQUIRE_GPAC").is_some();
     if env::var_os("HAMAHIGA_DISABLE_GPAC").is_some() {
+        assert!(
+            !require_gpac,
+            "HAMAHIGA_REQUIRE_GPAC and HAMAHIGA_DISABLE_GPAC cannot both be set"
+        );
         println!("cargo:warning=libgpac disabled by HAMAHIGA_DISABLE_GPAC");
         return;
     }
@@ -241,6 +235,10 @@ fn main() {
         }
     }
 
+    assert!(
+        !require_gpac,
+        "HAMAHIGA_REQUIRE_GPAC is set, but libgpac could not be linked"
+    );
     println!(
         "cargo:warning=libgpac was not found; GPAC will fall back to the FFmpeg backend at runtime"
     );

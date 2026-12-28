@@ -25,11 +25,10 @@ impl GpacOptimizer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(has_libgpac)))]
 mod optimizer_tests {
     use super::GpacOptimizer;
 
-    #[cfg(not(has_libgpac))]
     #[test]
     fn reports_when_native_gpac_is_unavailable() {
         let error = GpacOptimizer::optimize(

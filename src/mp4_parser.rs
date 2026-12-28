@@ -14,15 +14,15 @@ pub struct Mp4Parser {
 #[derive(Debug, Clone)]
 struct Atom {
     offset: u64,
-    size: u32,
+    size: u64,
     name: String,
 }
 
 impl Mp4Parser {
     pub fn new(file: File) -> Self {
-        Mp4Parser {
-            file,
+        Self {
             atoms: Vec::new(),
+            file,
         }
     }
 
@@ -43,22 +43,24 @@ impl Mp4Parser {
 
             self.file.seek(SeekFrom::Start(offset))?;
 
-            let mut size_bytes = [0u8; 4];
-            self.file.read_exact(&mut size_bytes)?;
-
-            let size = u32::from_be_bytes(size_bytes);
-
-            if size == 0 {
-                return Err(anyhow!(
-                    "Size-zero atoms are not supported (atom at offset {offset})"
-                ));
-            }
-            if size == 1 {
-                return Err(anyhow!(
-                    "64-bit extended atom sizes are not supported (atom at offset {offset})"
-                ));
-            }
-            if size < 8 {
+            let mut header = [0u8; 8];
+            self.file.read_exact(&mut header)?;
+            let size_field = u32::from_be_bytes(header[..4].try_into()?);
+            let name_bytes = &header[4..];
+            let (size, base_header) = match size_field {
+                0 => (remaining, 8),
+                1 => {
+                    if remaining < 16 {
+                        return Err(anyhow!("Truncated extended atom header at offset {offset}"));
+                    }
+                    let mut extended = [0; 8];
+                    self.file.read_exact(&mut extended)?;
+                    (u64::from_be_bytes(extended), 16)
+                }
+                size => (u64::from(size), 8),
+            };
+            let header_size = base_header + if name_bytes == b"uuid" { 16 } else { 0 };
+            if size < header_size {
                 return Err(anyhow!("Invalid atom size {size} at offset {offset}"));
             }
 
@@ -69,10 +71,7 @@ impl Mp4Parser {
                 ));
             }
 
-            let mut name_bytes = [0u8; 4];
-            self.file.read_exact(&mut name_bytes)?;
-
-            let name = String::from_utf8_lossy(&name_bytes).to_string();
+            let name = String::from_utf8_lossy(name_bytes).into_owned();
             if name == "moov" && self.atoms.iter().any(|atom| atom.name == "moov") {
                 return Err(anyhow!("Duplicate moov atom at offset {offset}"));
             }
@@ -150,9 +149,9 @@ impl Mp4Parser {
     }
 }
 
-fn checked_atom_end(offset: u64, size: u32) -> Result<u64> {
+fn checked_atom_end(offset: u64, size: u64) -> Result<u64> {
     offset
-        .checked_add(u64::from(size))
+        .checked_add(size)
         .ok_or_else(|| anyhow!("Atom size overflows at offset {offset}"))
 }
 
@@ -238,14 +237,55 @@ mod tests {
             &[0, 0, 0, 7, b'f', b'r', b'e', b'e'][..],
             &[0, 0][..],
             &[0, 0, 0, 16, b'm', b'o', b'o', b'v'][..],
-            &[0, 0, 0, 0, b'm', b'o', b'o', b'v'][..],
             &[0, 0, 0, 1, b'm', b'o', b'o', b'v'][..],
+            &[0, 0, 0, 1, b'm', b'o', b'o', b'v', 0, 0, 0, 0, 0, 0, 0, 15][..],
+            &[0, 0, 0, 1, b'm', b'o', b'o', b'v', 0, 0, 0, 0, 0, 0, 0, 17][..],
+            &[0, 0, 0, 0, b'u', b'u', b'i', b'd'][..],
         ] {
             let path = write_temp_mp4("invalid", bytes);
             let mut parser = Mp4Parser::new(File::open(&path).unwrap());
             assert!(parser.parse_atoms().is_err());
             std::fs::remove_file(path).unwrap();
         }
+    }
+
+    #[test]
+    fn parses_extended_and_to_eof_boxes() {
+        let bytes = [
+            &[0, 0, 0, 1, b'm', b'o', b'o', b'v', 0, 0, 0, 0, 0, 0, 0, 16][..],
+            &[0, 0, 0, 0, b'm', b'd', b'a', b't', 1, 2, 3][..],
+        ]
+        .concat();
+        let path = write_temp_mp4("extended-and-eof", &bytes);
+        let mut parser = Mp4Parser::new(File::open(&path).unwrap());
+        parser.parse_atoms().unwrap();
+        assert!(parser.is_optimized());
+        assert_eq!(parser.atoms[1].offset, 16);
+        assert_eq!(parser.atoms[1].size, 11);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn seeks_past_an_extended_media_box_larger_than_four_gib() {
+        let size = u64::from(u32::MAX) + 9;
+        let path = write_temp_mp4("large-mdat", b"\0\0\0\x01mdat");
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.seek(SeekFrom::Start(8)).unwrap();
+        file.write_all(&size.to_be_bytes()).unwrap();
+        file.seek(SeekFrom::Start(size)).unwrap();
+        file.write_all(&make_atom(b"moov", 0)).unwrap();
+
+        let mut parser = Mp4Parser::new(file);
+        parser.parse_atoms().unwrap();
+        assert!(!parser.is_optimized());
+        assert_eq!(parser.atoms[0].size, size);
+        assert_eq!(parser.atoms[1].offset, size);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

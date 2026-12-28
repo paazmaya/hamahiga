@@ -21,7 +21,7 @@ A command-line tool that analyzes and optimizes MP4/MOV files for progressive st
    - Uses native libgpac APIs or FFmpeg's libavformat API
    - Falls back from GPAC to FFmpeg in-process
    - Never invokes `MP4Box`, `ffmpeg`, or another media CLI
-   - Verifies optimization after completion
+   - Verifies fast-start layout and track and chapter preservation before publishing a remux
    - Copies already-optimized files without re-encoding
 
 ## Quick Start
@@ -45,8 +45,8 @@ pass `--force`:
 hamahiga optimize video.mp4 -o output.mp4 --force
 ```
 
-Optimization always writes to a uniquely created sibling file and only exposes
-the final output after the result has been parsed and verified. A failed
+Optimization writes into a private directory next to the destination and only
+exposes the final output after verification. A failed
 optimization leaves the input and any previous destination unchanged. Input
 and output paths that identify the same file (including symlinks and hard links)
 are always rejected, even with `--force`. The output directory must not grant
@@ -74,6 +74,21 @@ MP4 files contain a "moov" atom (metadata) and "mdat" atom (media data). For str
 - ❌ **Not optimized**: `mdat` before `moov` - entire file must download first
 
 This tool automatically detects and fixes non-streaming MP4 files by moving the moov atom to the beginning.
+The analyzer accepts standard 32-bit sizes, 64-bit extended sizes (including
+media boxes larger than 4 GiB), and final boxes whose size extends to EOF.
+
+```mermaid
+flowchart LR
+    subgraph Before["Before optimization"]
+        direction LR
+        B1["ftyp"] --> B2["free"] --> B3["mdat"] --> B4["moov"]
+    end
+
+    subgraph After["After optimization"]
+        direction LR
+        A1["ftyp"] --> A2["moov"] --> A3["free"] --> A4["mdat"]
+    end
+```
 
 ## Features
 
@@ -102,35 +117,39 @@ cargo build --release
 
 ### Linux (Debian / Ubuntu)
 
-On Debian-based systems, install `clang`, `pkg-config`, FFmpeg, and GPAC development libraries:
+On Debian 13, install Clang, pkg-config, and FFmpeg development libraries:
 
 ```sh
 sudo apt install -y \
   clang \
+  libclang-dev \
   pkg-config \
   libavcodec-dev \
   libavformat-dev \
-  libavutil-dev \
-  libgpac-dev
+  libavutil-dev
 
-cargo build --release
+HAMAHIGA_DISABLE_GPAC=1 cargo build --release --locked
 ```
+
+On distributions that package `libgpac-dev`, you can install it and omit
+`HAMAHIGA_DISABLE_GPAC` to build with GPAC.
 
 ### Building a Debian (`.deb`) Package via Docker
 
-The Docker build uses a checked-in Chainguard image digest and exact direct
-package versions from `.wolfi-packages.lock`:
+The Docker build uses a digest-pinned Debian 13 (trixie) Rust image and Debian's
+shared FFmpeg libraries. GPAC is disabled for this package:
 
 ```sh
 ./build-deb-docker.sh
 ```
 
-The source tree is mounted read-only; only `target/debian` is writable. The
-script uses locked Cargo resolution, writes the `.deb` beside a contents listing
-and SHA-256 file, and verifies package metadata after building. The resolved
-transitive native package graph is written to `target/debian/native-packages.lock`
-for release auditing. Mutable image tags and unversioned direct APK entries are
-not accepted.
+The source tree is mounted read-only; `target/debian` is the only writable host
+mount. The script uses locked Cargo resolution and writes the `.deb` beside a
+contents listing, a SHA-256 file, and `native-packages.lock` (the installed Debian
+build package versions). Runtime dependencies are derived from the actual
+release executable. Install the package on Debian 13 with `apt install ./hamahiga_*.deb`
+from a directory containing just the package for your architecture. CI checks
+installation and optimization in a clean Debian 13 container without a media CLI.
 
 ### Windows
 
@@ -188,7 +207,17 @@ The name of the project is for honouring the legacy of a certain master from the
 
 The GPAC path opens and rewrites the ISO BMFF file directly, applies the requested interleave interval, and writes a streamable output without launching MP4Box. The FFmpeg path uses raw `ffmpeg-sys-next` bindings to stream-copy packets through libavformat and request MP4 fast-start muxing.
 
-`--use-ffmpeg` selects FFmpeg directly. Otherwise optimization uses GPAC first and falls back to FFmpeg in-process if GPAC is unavailable or fails. The former `--use-c-bindings` option was removed because direct native bindings are now the only mode.
+`--use-ffmpeg` selects FFmpeg directly. Otherwise optimization uses GPAC first
+and tries FFmpeg with fresh staging output if GPAC is unavailable, fails, or
+produces output that fails verification. For remuxes, verification compares
+track count, codecs, basic audio/video properties and track languages, plus
+chapter titles and timing. If neither allowed backend passes, no output is
+published. This is not a full playback check or a guarantee that proprietary
+metadata or arbitrary private boxes survive a remux. Already optimized files
+are copied without changing their bytes.
+
+The former `--use-c-bindings` option was removed because direct native bindings
+are now the only mode.
 
 ## Build and linkage
 
@@ -205,6 +234,9 @@ cargo build --release --features static-gpac
 
 # Build an FFmpeg-only binary when libgpac should not be linked or loaded
 HAMAHIGA_DISABLE_GPAC=1 cargo build --release
+
+# Fail the build if libgpac cannot be linked (as in GPAC CI)
+HAMAHIGA_REQUIRE_GPAC=1 cargo build --release
 ```
 
 The static features require complete static archives and their transitive dependencies. When a static GPAC graph is incomplete, its build-time probe falls back to a validated dynamic libgpac; selecting `static-ffmpeg` requires a complete FFmpeg static dependency graph.
@@ -217,18 +249,16 @@ Run the complete test suite with nextest:
 cargo nextest run --workspace --profile ci
 ```
 
-LLVM source coverage is measured by `cargo-llvm-cov` and enforced at 100% line
-coverage. The nightly toolchain is used so that failure-only FFmpeg/GPAC FFI
-glue, which cannot be reached without inducing native-library failures, can be
-excluded from instrumentation while the real backends remain exercised by the
-integration fixture.
+CI measures FFmpeg-only coverage with `cargo-llvm-cov` and runs the GPAC
+round-trip tests separately on macOS. The small `chaptered.mp4` fixture contains
+synthetic video, two differently tagged audio tracks, and QuickTime chapters.
+The nightly toolchain supports coverage annotations on native FFI glue.
 
 ```sh
 rustup toolchain install nightly-2026-12-01 --profile minimal --component llvm-tools-preview
 HAMAHIGA_DISABLE_GPAC=1 cargo +nightly-2026-12-01 llvm-cov nextest \
   --profile ci \
   --workspace \
-  --fail-under-lines 100 \
   --cobertura \
   --output-path unit-coverage.xml
 ```
