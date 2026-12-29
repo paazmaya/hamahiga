@@ -6,6 +6,12 @@ A command-line tool that analyzes and optimizes MP4/MOV files for progressive st
 
 ![Atom arrow](./icon.png)
 
+## Background for the project name
+
+The name of the project is for honouring the legacy of a certain master from the Ryukyu archipelago who contributed to the martial arts that we today know as **karate** and **ryukyu kobujutsu**.
+
+[Read more about why these martial arts are important for me at `karatejukka.fi`.](https://karatejukka.fi)
+
 ## Core Functionality
 
 1. **MP4 Analysis** (`analyze` command)
@@ -197,12 +203,6 @@ This application links directly to FFmpeg and, when detected at build time, GPAC
 
 **License Note**: This project is licensed under MIT; FFmpeg is a separate project under LGPL/GPL — see their license at https://ffmpeg.org/legal.html.
 
-## Background for the project name
-
-The name of the project is for honouring the legacy of a certain master from the Ryukyu archipelago who contributed to the martial arts that we today know as **karate** and **ryukyu kobujutsu**.
-
-[Read more about why these martial arts are important for me at `karatejukka.fi`.](https://karatejukka.fi)
-
 ## Native FFmpeg/GPAC backends
 
 The GPAC path opens and rewrites the ISO BMFF file directly, applies the requested interleave interval, and writes a streamable output without launching MP4Box. The FFmpeg path uses raw `ffmpeg-sys-next` bindings to stream-copy packets through libavformat and request MP4 fast-start muxing.
@@ -312,6 +312,10 @@ hashes without printing environment variables. Platform-level secret storage,
 masking, retention periods, and AppVeyor project variables must still be reviewed
 in each CI provider's project settings; those settings are not represented in
 this repository.
+
+## Version history
+
+[Changes happening across different versions and upcoming changes are tracked in the `CHANGELOG.md` file.](CHANGELOG.md)
 
 ## License
 

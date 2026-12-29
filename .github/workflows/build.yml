@@ -26,7 +26,7 @@ jobs:
     steps:
       - name: Harden the runner (Audit all outbound calls)
         # https://github.com/step-security/harden-runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -62,9 +62,10 @@ jobs:
 
       # https://github.com/cargo-bins/cargo-binstall
       - name: Install binary installation tool for cargo
-        uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
+        uses: cargo-bins/cargo-binstall@7798e8ee46eeeed4ee36147331e6e758adb40222 # v1.31.0
         with:
           version: "1.29.0"
+
       - name: Install clippy and LLVM tools
         run: |
           rustup component add clippy
@@ -86,12 +87,12 @@ jobs:
           cargo +nightly-2026-12-01 llvm-cov nextest
           --profile ci --locked --workspace
           --cobertura --output-path cobertura.xml
+
       - name: SonarQube Scan
-        uses: chainguard-actions/SonarSource-sonarqube-scan-action@7679b899bacfd5bfaf28b1b7207f9097343e5499 # v8.5.1
+        uses: chainguard-actions/SonarSource-sonarqube-scan-action@35a2afdd66964a9c298fe1c85ebf9736071d4013 # v8.5.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # Needed to get PR information, if any
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-
   gpac:
     runs-on: macos-15
     timeout-minutes: 20
@@ -99,41 +100,45 @@ jobs:
       HAMAHIGA_REQUIRE_GPAC: "1"
     steps:
       - name: Checkout code and media fixture
-        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f65b329d365 # v7.0.1
+        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           lfs: true
           persist-credentials: false
+
       - name: Install and locate native libraries
         run: |
           git lfs pull
           brew install pkg-config ffmpeg gpac
           echo "PKG_CONFIG_PATH=$(brew --prefix ffmpeg)/lib/pkgconfig:$(brew --prefix gpac)/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "LDFLAGS=" >> "$GITHUB_ENV"
+
       - name: Test with GPAC required
         run: |
           rustup toolchain install 1.92.0 --profile minimal
           cargo +1.92.0 test --locked
           cargo +1.92.0 build --locked
+
       - name: Verify the default command commits GPAC output
         shell: bash
         run: |
           target/debug/hamahiga optimize tests/fixtures/chaptered.mp4 --output "$RUNNER_TEMP/gpac-output.mp4" \
             | tee "$RUNNER_TEMP/gpac-output.log"
           grep -F 'Optimized with GPAC' "$RUNNER_TEMP/gpac-output.log"
-
   debian-package:
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:
       - name: Checkout code and media fixture
-        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f65b329d365 # v7.0.1
+        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           lfs: true
           persist-credentials: false
+
       - name: Build the Debian 13 package
         run: |
           git lfs pull
           ./build-deb-docker.sh
+
       - name: Install and exercise the package on clean Debian 13
         run: |
           set -- target/debian/*.deb
